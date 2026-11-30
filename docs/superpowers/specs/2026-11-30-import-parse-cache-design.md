@@ -105,7 +105,9 @@ regular file (`fs.statSync(...).isFile()`, so a FIFO or a directory is a cold ru
 `MAX_CACHE_BYTES` (64 MB, by `st.size`); the JSON must have `format: 1` and the right shape, and every entry field is
 validated by type (`sha256`, `localizedHash`, `compareHash` 64 lowercase hex; `to` a non-empty string; `ext` `.md` or
 `.mdx`; `title` string or null; `draft` boolean; `warnings`, `dropNames`, `unionPresent` arrays of strings; `shared` a plain object
-with no `__proto__` key at any depth, arrays included, and no `slug` key).
+with no `__proto__` key at any depth, arrays included, and no `slug` key). Every string in an entry (the path, `to`, `title`,
+every element of `warnings`, `dropNames` and `unionPresent`, and every string and key inside `shared`) must be well-formed
+UTF-16 (no lone surrogate), or the whole cache is discarded with a note.
 Anything wrong discards the whole cache with a one-line note: a cold run, never an error. Writing checks the symlink and the
 size (`Buffer.byteLength(json, "utf8")` against `MAX_CACHE_BYTES`, `JSON.stringify` inside a try) before it creates any
 folder or file, and a refused write leaves nothing behind.
@@ -172,7 +174,7 @@ inside `applySource` or `applyLocales`, whose `catch` blocks would turn it into 
   `cacheVerify?: boolean` (default `false`; on a hit it also runs the pipeline and compares every field, a difference is a
   file error naming the file; for tests and diagnostics). The location is fixed under `input.dir`.
 - Report: `StarlightImportDetails.cache` is always present: `{ enabled, hits, misses, rebuilt, note }`. `hits` and `misses` count
-  readable files (a file that errors counts in neither); `rebuilt` counts hits whose `real()` ran (0 on a warm unchanged run, which is also the guard against a cache that silently
+  loaded files (source files and the locale files whose page has a live document; a file that errors counts in neither); `rebuilt` counts hits whose `real()` ran (0 on a warm unchanged run, which is also the guard against a cache that silently
   re-parses; `cacheVerify`'s own comparison is not counted); `note` is `null` or one line (a discarded
   cache, a refused link, a read-only folder), the read note and a write note joined with `"; "`. It is not in `warnings`, so
   the raw warnings order stays pinned (`importConcurrent.test.ts`).
@@ -206,7 +208,7 @@ What a deliberately forged entry can and cannot do:
   field is replaced by the real one.
 - It can make a file look unchanged, so that the file's change is skipped in this run (6.4: an omission, never a value in the
   database).
-- Because a locale file's publish decision reads the English page's stored state (its `shared` values), a forged English
+- Because a locale file's publish decision reads the English page's stored state (its stored `shared` and stored localized values), a forged English
   entry can also change whether a locale file is published: with a forged English `shared`, the edit of a locale file was
   published instead of being saved as a draft (verified at the final review). The written content is still the locale
   file's real content; only the publish decision differs. Hardening against this is the TODO item that rebuilds the English

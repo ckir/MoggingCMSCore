@@ -910,7 +910,9 @@ async function applyLocales(plan: Plan, lp: LocalePlan, effective: number): Prom
  * translations are saved untracked and published, later files are classified (`published`, `pending` and `behind`
  * write nothing, `hand work` is saved as a human draft), and the follows-English report and the locale-draft rule
  * run on every file. With `starlight.cache` the source and locale files are loaded through the import cache (spec 6.4
- * to 6.6), which can only decide that a file has nothing to do; the cache file is written after the locale pass, never on a
+ * to 6.6), which can only decide that a file has nothing to do (stored data always comes from the file's real bytes, but a
+ * deliberately forged entry can still make a file look unchanged and, through the English page's stored state, change
+ * whether a locale file is published, spec 6.8); the cache file is written after the locale pass, never on a
  * dry run or when an exception escapes, and only when something in it changed.
  *
  * @param ctx engine context; the licence-guarded writes check the licence and the actor.

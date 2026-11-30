@@ -42,7 +42,9 @@ export type StarlightImportOptions = {
    * Reuse what earlier runs computed from unchanged source files (default `false`; spec 6.6). The cache file is
    * `.mogging/cache/import.json` under `input.dir`, with a `.gitignore` beside it. The database is still read and
    * compared on every run, and every value written comes from the file itself: the cache only ever decides that a
-   * file has nothing to do. A missing, unreadable or foreign cache is a cold run with a note, never an error.
+   * file has nothing to do. Stored data always comes from the file's real bytes, but a deliberately forged cache entry
+   * can still make a file look unchanged and, through the English page's stored state, change whether a locale file is
+   * published (spec 6.8). A missing, unreadable or foreign cache is a cold run with a note, never an error.
    * `StarlightImportDetails.cache` reports what was reused.
    */
   cache?: boolean;
