@@ -85,9 +85,13 @@ export type SafetyStop = {
 export type CacheDetails = {
   /** Whether `StarlightImportOptions.cache` was on. */
   enabled: boolean;
-  /** Readable files whose cache entry was valid for their bytes (a file that errors counts in neither). */
+  /**
+   * Loaded files whose cache entry was valid for their bytes. The loaded files are the source files and the locale files
+   * whose page has a live document; a readable locale file with no live document is never loaded, counted or cached,
+   * and a file that errors counts in neither `hits` nor `misses`.
+   */
   hits: number;
-  /** Readable files with no valid entry, computed from their bytes. */
+  /** Loaded files (see `hits`) with no valid entry, computed from their bytes. */
   misses: number;
   /** Hits whose values were recomputed from the file because the run needed them (`cacheVerify` is not counted). */
   rebuilt: number;

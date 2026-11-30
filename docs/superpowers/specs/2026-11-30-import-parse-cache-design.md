@@ -194,13 +194,30 @@ the same loaded data, rebuilt where they need content); a symlinked `.mogging/ca
 a corrupt, oversized, FIFO or hostile cache file; an expired licence (a read-only warm run never touches the guard: the cache
 changes no write; a run that must write aborts before the cache is written); a forged entry (6.8).
 
-### 6.8 Trust model (my call)
-The cache is trusted like the project's own files: it sits in the project root, is not shared, and a person who can plant a
-cache file can already change the files. By 6.4 a forged or stale entry can only make a file look `unchanged` (an omission) or
-trigger a rebuild; it can never put a value into the database. Until a rebuild, the informational parts of the report that
-come from the entry (a file's split warnings, the follows-English and locale-draft warnings, a safety stop's titles) can be wrong in the same
-way; `cacheVerify` and `--no-cache` give the real ones. `--no-cache` bypasses it, and deleting `.mogging/cache` is
-always safe.
+### 6.8 Trust model (my call; the controller's ruling at the final review)
+The cache is trusted like the project's own files: it sits in the project root (under `.mogging/cache`, which holds its own
+`.gitignore`, so it is local and never committed), it is not shared, and a person who can plant a cache file can already
+change the files. An UNFORGED entry is a pure function of the file's bytes plus the context (6.3), so nothing below is
+reachable without a deliberate edit of the cache file.
+
+What a deliberately forged entry can and cannot do:
+- It cannot make the importer WRITE content that is not in the file's real bytes: every stored value comes from the
+  pipeline run over the real bytes (6.4); a hit is rebuilt (`real()`) before any write that needs content, and a forged
+  field is replaced by the real one.
+- It can make a file look unchanged, so that the file's change is skipped in this run (6.4: an omission, never a value in the
+  database).
+- Because a locale file's publish decision reads the English page's stored state (its `shared` values), a forged English
+  entry can also change whether a locale file is published: with a forged English `shared`, the edit of a locale file was
+  published instead of being saved as a draft (verified at the final review). The written content is still the locale
+  file's real content; only the publish decision differs. Hardening against this is the TODO item that rebuilds the English
+  page before any write-capable locale decision.
+- A malformed entry (a wrong type, a `slug` or `__proto__` key in `shared`, or a string with a lone UTF-16 surrogate in
+  `shared`) discards the whole cache with a one-line note (6.2).
+
+Until a rebuild, the informational parts of the report that come from an entry (a file's split warnings, the follows-English
+and locale-draft warnings) can be wrong in the same way; `cacheVerify` and `--no-cache` give the real ones. A safety stop's
+titles are not among them: a new page is rebuilt before its title is read. `--no-cache` bypasses the cache, and deleting
+`.mogging/cache` is always safe.
 
 ## 7. Success measures (controller, top level, idle, two runs each, range quoted, background load stated uncontrolled)
 Each scenario runs in its own process, because `process.resourceUsage().maxRSS` never decreases within one. Against the
