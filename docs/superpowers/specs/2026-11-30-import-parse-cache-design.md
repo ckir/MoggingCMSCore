@@ -1,184 +1,206 @@
 # Starlight import parse cache: design
 
-Status: approved in direction by the owner on 2026-11-30 ("I approve" to the agreed first step; then "go straight to a
-plan", which opted out of further questions). The calls below that the owner did not make are marked **my call**.
-Evidence: `.clavity/seams/unchanged-import-speed-first.md` and `-first-r2.md` (the agy consult), agy's analysis in
-`.clavity/scratch/unchanged-import-speed/notes.md` and `notes-r2.md` (git-ignored), and the driver's measurements below.
+Status: direction approved by the owner on 2026-11-30 ("I approve" to the agreed first step; then "go straight to a
+plan", which opted out of further questions). Calls the owner did not make are marked **my call**. Revision 2 folds the
+agy panel round 1 (10 findings, all verified; the ledger is at the end).
+Evidence: `.clavity/seams/unchanged-import-speed-first.md` and `-first-r2.md` (the agy consult), agy's analyses in
+`.clavity/scratch/unchanged-import-speed/` and `.clavity/scratch/import-parse-cache-panel/notes.md` (git-ignored), and the
+driver's measurements below.
 
 ## 1. Intent and why
 
-The slow part of a Starlight re-import is parsing, not the database. Measured by the driver on `8bd6c3e`, plain node,
-no database: `markdownToTree` over 12,000 documents cycled from `packages/markdown/test/corpus/*.md` (21 files, 5,497
-bytes average) takes 193 to 208 s (two rounds), against 3.7 to 4.6 s for the 64-byte stub files the perf harness uses.
-So the earlier "about 10 s" for an unchanged re-import of 12,000 files was a stub figure, and a real re-import is minutes.
-The owner's loop is a person running `mogging import` on a local checkout after editing a few files
+The slow part of a Starlight re-import is parsing, not the database. Measured by the driver on `8bd6c3e`, plain node, no
+database: `markdownToTree` over 12,000 documents cycled from `packages/markdown/test/corpus/*.md` (21 files, 5,497 bytes
+average) takes 193 to 208 s (two rounds), against 3.7 to 4.6 s for the 64-byte stub files the perf harness uses. So the
+earlier "about 10 s" for an unchanged re-import of 12,000 files was a stub figure; a real one is minutes. The owner's loop is
+a person running `mogging import` on a local checkout after editing a few files
 (`docs/superpowers/specs/2026-11-13-starlight-integration-design.md:26,74-76`; a CI bot is a v0.2 non-goal).
 
 Goal: an import whose files are unchanged since the last run skips reading, parsing and canonicalizing them, with the
-database checked as it is today on every run. The first import is not helped (the cache is a no-op on a cold run) and is
-not made slower by more than a few percent.
+database compared as today on every run. The first import is not helped (the cache is a no-op on a cold run) and is slowed
+by at most a few percent.
 
 ## 2. Goals, non-goals, anti-goals
 
-Goals
+Goals (the bars are measured by the controller, section 7)
 - G1 an unchanged re-import of the realistic 2,000-page x 6-locale tree at least 10x faster than the Step 0 baseline;
 - G2 a 1%-changed re-import at least 8x faster, and within 5 s of the unchanged one;
-- G3 a first import at most 5% slower, a 1-file run at most 10 ms slower, peak RSS on a warm unchanged run at least
-  250 MB lower than the baseline;
+- G3 a first import at most 5% slower; a 1-page project at most 10 ms slower in a warm process and at most 100 ms slower as
+  a cold CLI process (the behaviour fingerprint, 6.3, costs about 70 ms cold: measured by agy at 68 to 85 ms); peak RSS of a
+  warm unchanged run at least 250 MB below the baseline's;
 - G4 the report, the stored data and the licence behaviour are byte-identical with the cache on, off, cold and warm.
 
 Non-goals (tracked in `TODO.md`): worker threads for cold parsing; the same cache in `exportStarlight`; the generic
-`importFolder` (not Starlight); a migration `0002` that stores field hashes in the database; a cache shared between
-machines or committed to git; CI use (v0.2).
+`importFolder`; a migration `0002` storing field hashes in the database; a cache shared between machines or committed;
+CI use (v0.2).
 
 Anti-goals (a failure even if the numbers are met): a file reported `unchanged` when it changed, or the reverse; a stale
-cache entry that survives a change of layout, collection, parser or normalizer; a write through a symbolic link; a cache
-write on a dry run; a cache that makes a read-only checkout fail; a second source of truth for what is stored.
+entry that survives a change of layout, collection, parser or normalizer; a write through a symbolic link; a cache write on
+a dry run or on a run that aborts; a read-only checkout that fails; a cache that makes a warm run re-parse (silently
+defeating itself while reporting hits).
 
 ## 3. Constraints
 
-- Storage contracts are fixed (AGENTS.md): values normalize at write time and are hashed as SHA-256 over RFC 8785
-  canonical JSON (`packages/core/src/values/hash.ts:16`). The cache stores hashes the existing code computes, it never
-  invents a new hash of stored data.
+- Storage contracts are fixed (AGENTS.md): values normalize at write time and are hashed as SHA-256 over RFC 8785 canonical
+  JSON (`packages/core/src/values/hash.ts:16`). The cache stores hashes the existing code computes.
 - Migration `0001` is frozen; this work adds no migration.
-- `packages/markdown/test/api.test.ts` pins the runtime export surface; adding types is allowed, adding runtime exports
-  needs a deliberate edit of that test.
-- Test and tooling facts: every test needs `DATABASE_URL` (the private Postgres on port 54329 must be running, see
-  `AGENTS.md`); the perf arms are gated by `MOGGING_PERF` and are measured by the controller at the top level only.
+- `packages/markdown/test/api.test.ts` pins the runtime export surface; types may be added, runtime exports need a
+  deliberate edit of that test.
+- Every test needs `DATABASE_URL` and the private Postgres (`AGENTS.md`); perf scripts are run by the controller at the
+  top level only.
 
-## 4. What exists today (verified at `3d063ce`/`c916983`, main)
+## 4. What exists today (verified at `c916983`, main)
 
-The per-file work is a pure function of the file's bytes plus context: `readStarlightFile(text)`
-(`frontMatter.ts:136`), `splitPage(layout, col, file, mode)` (`frontMatter.ts:235`), then
-`canonical(layout, col, filePath, shared, localized, toPath)` (`importStarlight.ts:133`). It runs for every source file
-in `planSource` (`importStarlight.ts:211-230`) and every locale file in `planLocales` (`:509-540`). The planner then:
-- hashes the file side and the stored side per scope in `decide` (`:161-169`);
-- compares locale files with `classifyHeads`/`sameLocalized` (`classify.ts:48-74`), which hashes
-  `prepared(col, rec, drop)` on both sides, `drop` being the layout's union values the file lacks;
-- reads `localized` of the file for `followsReport` (union presence only, `:454`), `missingFor` (hand-work and
-  pending-publish branches only, `:608-636`) and for the write (`items.push({ data: c.localized })`, `:638`), and mutates
-  it for the union carry-over (`:619`);
-- reads `shared` of the file for `followsReport` and `draftOf` (`:428-434`).
-Everything the planner needs from `localized` on an unchanged file is therefore a hash, a count of keys, and which union
-values are present. The cache stores exactly those; `localized` itself is rebuilt on demand from the file's own bytes.
+The per-file work is a pure function of the file's bytes plus context: `readStarlightFile(text)` (`frontMatter.ts:136`),
+`splitPage(layout, col, file, mode)` (`frontMatter.ts:235`), `canonical(layout, col, filePath, shared, localized, toPath)`
+(`importStarlight.ts:133`). It runs for every source file in `planSource` (`:211-230`) and every locale file in
+`planLocales` (`:509-540`). Every place the planner reads a file's values, which the design must keep correct:
+
+Source phase: `readable.push({ ..., localized })` (`:219-225`); `shared` built with the slug (`:313`); `pages.push({ shared,
+localized })` (`:315`); the two scopes `{ data, act: decide(...) }` (`:318-319`); `decide` hashes and tests emptiness
+(`:161-169`); the emptiness test (`:323`); the unchanged shortcut (`:325-326`); `writes.push` (`:328`); the write itself
+reads `s.data` (`:356`).
+Locale phase: the read (`:528-535`); `classifyHeads` (`:557`, `classify.ts:67-74`) and `classifyEarlier` (`:572`); the
+follows-English report reads `shared` and, for union entries, `present(localized[value])` (`:441-471`); `draftOf` reads
+`shared` (`:428-434`, `:595-596`); the union carry-over reads and mutates `localized` (`:613-620`); `missingFor` reads the
+English page's and the file's `localized` (`:608-609`, `:633`); `items.push({ data: c.localized })` runs for every file,
+not only writing ones (`:638`); the apply reads `item.data` only when `act.kind === "save"` (`:719-720`).
 
 ## 5. Approaches considered
 
-- A. cache hashes and small metadata, build `localized` lazily from the bytes already read (this design): about 4 MB on
-  disk, the fastest, parity by construction because any read of `localized` other than the hash rebuilds it.
+- A. cache hashes and small metadata; build values lazily from the file's own bytes (this design). About 4 MB on disk.
 - B. cache each file's full processed result: simpler planner, about 170 MB per project and both sides still re-hashed
-  (about 6x). Rejected: disk and still slow.
-- C. worker threads: about 3x on cold work, none of it kept between runs, 0.6 to 1.3 s of start-up on a 1-file run,
-  resource limits on small hosts. Deferred (`TODO.md`), composes under the cache for misses.
-Owner was offered A or B and chose to go straight to a plan; A is my pick and agy's.
+  (about 6x). Rejected.
+- C. worker threads: about 3x on cold work, nothing kept between runs, 0.6 to 1.3 s start-up on a small run. Deferred; it
+  composes under the cache for misses.
+Owner was offered A or B and went straight to a plan; A is my pick and agy's.
 
 ## 6. The design
 
 ### 6.1 Storage (my call)
-`<project root>/.mogging/cache/import.json`, with `<project root>/.mogging/cache/.gitignore` holding `*` so the cache is
-never committed and no user step is needed (`init` never edits `.gitignore`, `init.ts:18`). It sits under the existing
-`.mogging/` folder (`manifest.ts:19`). It is written with `writeFileAtomic` (`fsSafe.ts:76`: symlink-refusing, fsync,
-rename) and read through `assertNoSymlink` (`fsSafe.ts:54`). `exportStarlight` sweeps only `*.<hex>.mogging-tmp`
-leftovers (`exportStarlight.ts:96-108`) and never removes it.
+`<project root>/.mogging/cache/import.json` with `<project root>/.mogging/cache/.gitignore` holding `*`, so the cache is
+never committed and no user step is needed (`init` never edits `.gitignore`, `init.ts:18`). Under the existing `.mogging/`
+folder (`manifest.ts:19`). Written with `writeFileAtomic` (`fsSafe.ts:76`), read through `assertNoSymlink`
+(`fsSafe.ts:54`). `exportStarlight` sweeps only `*.<hex>.mogging-tmp` leftovers (`exportStarlight.ts:96-108`).
 
-### 6.2 File format
-`{ "format": 1, "context": "<hex>", "entries": { "<project-relative path>": Entry } }` where `Entry` is
-`{ sha256, to, ext, file: CachedFile }` and
-`CachedFile = { shared, title, draft, warnings, localizedHash, localizedKeys, compareHash, dropNames, unionPresent }`:
-- `shared`: the canonical shared values (small; the body is localized in the preset collection, see 6.7 for when it is not);
-- `title`, `draft`: what `planSource` reads from `english.data` (`importStarlight.ts:221-222`);
-- `warnings`: the `splitPage` warnings in order;
-- `localizedHash`: `hashValue(canonical localized)`, used by `decide` for the source locale;
-- `localizedKeys`: `Object.keys(localized).length`, used by the emptiness checks (`:164`, `:323`, `:612`);
-- `compareHash`, `dropNames`: `hashValue(prepared(col, localized, drop))` and the `drop` set, used by `sameLocalized`;
-- `unionPresent`: the union `value` names for which `present(localized[name])` holds, used by `followsReport`.
-An entry is valid when its `sha256` equals the SHA-256 of the file's bytes read this run, and its `to` and `ext` equal this
-run's (`to` is the path the file is un-rebased to: its own path for a source file, the English page's path for a locale
-file; `ext` selects `md` or `mdx` mode). `context` is a SHA-256 over `{ format, fingerprint, layout, collection,
-sourceLocale }` (see 6.3); a different `context` discards the whole file as a cold run. A file with `format` other than 1,
-unparseable JSON, a wrong shape, larger than `MAX_CACHE_BYTES` (64 MB, checked with `fs.statSync` before reading), or
-reached through a symbolic link is a cold run with a one-line note, never an error. A cache that would serialize to more
-than `MAX_CACHE_BYTES` is not written (a note).
+### 6.2 File format and validation
+`{ "format": 1, "context": "<hex>", "entries": { "<project-relative path>": Entry } }`; `Entry = { sha256, to, ext, file }`;
+`file: CachedFile = { shared, title, draft, warnings, localizedHash, localizedKeys, compareHash, dropNames, unionPresent }`:
+`shared` the canonical shared values; `title`, `draft` as `planSource` reads them from `english.data` (`:221-222`);
+`warnings` the `splitPage` warnings in order; `localizedHash` = `hashValue(localized)`; `localizedKeys` =
+`Object.keys(localized).length`; `compareHash` and `dropNames` from `localizedDigest` (`hashValue(prepared(col, localized,
+drop))` and the sorted `drop` set; equal to `localizedHash` when `drop` is empty and no top-level richText root has a mode
+other than `md`, in which case it is not hashed twice); `unionPresent` the union `value` names for which `present(localized[n])`.
+An entry is valid when its `sha256` equals the SHA-256 of the file's bytes read this run and its `to` and `ext` equal this
+run's (`to` is the path the file is un-rebased to: its own for a source file, the English page's for a locale file).
+`context` is a SHA-256 over `{ format, fingerprint, layout, collection, sourceLocale }` (6.3); a different context discards
+the whole file.
+Reading is defensive, because the file is untrusted input: the path must not be reached through a symbolic link, must be a
+regular file (`fs.statSync(...).isFile()`, so a FIFO or a directory is a cold run, never a hang), and at most
+`MAX_CACHE_BYTES` (64 MB, by `st.size`); the JSON must have `format: 1` and the right shape, and every entry field is
+validated by type (`sha256`, `localizedHash`, `compareHash` 64 lowercase hex; `to` a non-empty string; `ext` `.md` or
+`.mdx`; `title` string or null; `draft` boolean; `warnings`, `dropNames`, `unionPresent` arrays of strings;
+`localizedKeys` a non-negative safe integer; `shared` a plain object with no `__proto__` key at any depth and no `slug` key).
+Anything wrong discards the whole cache with a one-line note: a cold run, never an error. Writing checks the symlink and the
+size (`Buffer.byteLength(json, "utf8")` against `MAX_CACHE_BYTES`, `JSON.stringify` inside a try) before it creates any
+folder or file, and a refused write leaves nothing behind.
 
 ### 6.3 What invalidates it (my call)
-The key is the file's raw bytes (never mtime), the path, `to`, `ext`, and the `context`. `context` carries:
-- `CACHE_FORMAT` (a constant, bumped by hand);
-- a behaviour fingerprint: `hashValue` of the pipeline's output over a fixed probe (a Markdown body with GFM, a directive,
-  an image and a link; an MDX body; a front-matter block), so a dependency upgrade that changes the tree, the YAML
-  reading, `normalizeValue` or `hashValue` changes the context without a version bump;
-- `hashValue(layout)` and `hashValue(collection)` (both are frozen plain data) and the source locale;
-- `process.versions.icu` and `process.versions.unicode`, because `String.prototype.normalize` (NFC, `frontMatter.ts:138`) follows the ICU Unicode tables and a probe cannot cover every code point.
-The fingerprint cannot see a change in the pipeline's own code (`splitPage`, `canonical`, `rebase`), so a committed golden
-parse-contract test (`packages/markdown/test/starlight/golden/parse-contract.json`) holds the loaded values of the
-corpus; a change that alters them fails it with a message telling the developer to bump `CACHE_FORMAT` and regenerate.
+The key is the raw bytes (never mtime), the path, `to`, `ext` and the `context`, which carries `CACHE_FORMAT` (a constant, bumped
+by hand), a behaviour fingerprint, `hashValue(layout)` (frozen plain data), `hashValue(collection)` (plain data; `defineCollection`
+returns an unfrozen object, but it holds no functions), the source locale, and `process.versions.icu` and
+`process.versions.unicode` (NFC normalization follows the ICU tables, `frontMatter.ts:138`). The fingerprint is `hashValue` of
+the pipeline's output over a fixed probe that exercises: a Markdown page with front matter including a YAML merge key and
+nested keys, a GFM table, a task list, strikethrough, an autolink, a labelled and attributed directive, an image and a link;
+an MDX page with an import, a JSX element and an expression; a cross-folder rebase (`path` different from `to`) with a
+`fileRefs` value; a union entry (present, absent and `{}`); and `localizedDigest`. It uses a small built-in layout and
+collection, never the user's.
+The fingerprint cannot see a change in the pipeline's own code, so a committed golden parse-contract test pins the whole
+`CachedFile` of the 20 corpus pages and of synthetic locale `.md` and `.mdx` files that cover `fileRefs`, cross-folder
+rebasing, `draft`, union values, a D5 pruning warning and `rebaseEsm`; a change that alters them fails it with a message
+telling the developer to bump `CACHE_FORMAT` and regenerate.
 
-### 6.4 Correctness rule
-The database is read and compared exactly as today on every run: `decide` and `classifyHeads` still hash the stored side
-and compare it with the file side. The cache only supplies the file side's hash without parsing. A cached value can be
-wrong only if the pure function's inputs are not all in the key; 6.3 lists the inputs, and `cacheVerify` (6.6) proves it:
-on every hit it also runs the full pipeline and compares every field, and a difference is a file error naming the file.
+### 6.4 Correctness rule: the cache only ever decides "nothing to do" (my call, from panel F2)
+The database is read and compared as today on every run. A cached value may decide that a file needs nothing (a source page
+whose two scopes both come out `none`; a locale file that classifies `published`, or `pending` without a publish, with nothing
+to write). Anything else, a write, a new document, a hand-work or earlier-version classification, a `missingFor` or the union
+carry-over, is rebuilt: `LoadedFile.real()` re-reads the file, verifies its SHA-256 against the entry's (a mismatch means
+the file changed during the run: an error naming the file), recomputes everything with the pipeline, and the planner
+re-derives the decision from those real values with the object-based functions (`decide` without `known`, `classifyHeads`,
+`classifyEarlier`). Data written to Postgres, `shared` and `localized` alike, therefore always comes from the file's real
+bytes. When `real()` shows a hit's cached values were wrong, the entry is replaced (the cache heals).
 
-### 6.5 Lazy `localized` (the core change)
-`loadFile` returns a `LoadedFile` with the cached fields plus `localized`, a getter. On a miss `localized` is the computed
-object. On a hit it parses the retained text on first access, memoized, so the mutation at `:619` and the read at `:638`
-see one object, exactly as today. Hits retain each file's text until the plan is done (about 66 MB for 12,000 files). The
-planner changes from "compute from `localized`" to "use the cached hash and read `localized` only where it needs content":
-`decide` takes the precomputed hash, `classifyHeads` gets a hash variant, `followsReport` reads `unionPresent`, and
-`missingFor`, the union carry-over and the write read `localized` (so a hit that must write still produces its data).
-Errors (`ValidationError` from `readStarlightFile`, `splitPage`, or `canonical`) are never cached and are raised as today. The
-lazy rebuild runs the same deterministic function on the same bytes and context that succeeded when the entry was made, so it
-cannot throw unless the pipeline changed without `CACHE_FORMAT` being bumped; if it does, the error is rethrown with the
-file's path in its message and the import stops loudly (the remedy is `--no-cache`, and the golden parse-contract test is the
-guard). It is not turned into a per-file `error` outcome, because it would then look like a bad file.
+### 6.5 Lazy values
+`loadFile` returns a `LoadedFile`: the cached fields, `hit`, `entry`, and `real()`, memoized, plus accessors `shared` and
+`localized` that read through `real()` for a hit and are the computed values for a miss. Nothing is retained from the bytes
+of a hit (measured by agy: keeping 12,000 decoded strings costs about 234 MB, because 8 of the 20 corpus pages hold code
+points above U+00FF; the file is re-read on demand instead). The planner must not read `localized` on the fast path:
+the source scopes hold `loaded` and its `localizedHash`/`localizedKeys`, the source page record exposes `localized` through
+a getter, `LocaleItem.data` is `act.kind === "save" ? <values> : {}` (it is only read for `save`), and `readable` carries
+`loaded`, never a copy of `localized`. A `real()` failure is rethrown as `import cache rebuild failed for <path> (<message>);
+re-run with --no-cache` and stops the import loudly; it is raised from the planner (outside every per-file `try`), never from
+inside `applySource` or `applyLocales`, whose `catch` blocks would turn it into a per-file `error` outcome. Errors from
+`readStarlightFile`, `splitPage` or `canonical` on a miss are raised as today and are never cached.
 
-### 6.6 Options and surfaces
-- SDK: `StarlightImportOptions.cache?: boolean` (default `false`, so existing callers and tests behave as today) and
-  `cacheVerify?: boolean` (default `false`; tests and diagnostics). The cache location is fixed under `input.dir`.
+### 6.6 Options, report and surfaces
+- SDK: `StarlightImportOptions.cache?: boolean` (default `false`, so existing callers and tests are unchanged) and
+  `cacheVerify?: boolean` (default `false`; on a hit it also runs the pipeline and compares every field, a difference is a
+  file error naming the file; for tests and diagnostics). The location is fixed under `input.dir`.
+- Report: `StarlightImportDetails.cache` is always present: `{ enabled, hits, misses, rebuilt, note }`. `hits` and `misses` count
+  readable files (a file that errors counts in neither); `rebuilt` counts hits that had to be rebuilt from bytes (0 on a warm
+  unchanged run, which is also the guard against a cache that silently re-parses); `note` is `null` or one line (a discarded
+  cache, a refused link, a read-only folder), the read note and a write note joined with `"; "`. It is not in `warnings`, so
+  the raw warnings order stays pinned (`importConcurrent.test.ts`).
+- Order: with `cache` on, the cache is read inside `planSource` after the directory, the collection and the source files are
+  validated (`importStarlight.ts:178-190`); it is written after `applyLocales`, never on a dry run and never when the import
+  aborts (a `LicenceError`), and not at all when nothing changed (`misses === 0`, the same set of paths, no note), so an
+  all-unchanged run on a read-only checkout stays quiet. A write failure is a note, not an error. Two imports at once leave one
+  whole file (atomic rename).
 - CLI: on by default for a Starlight project, `--no-cache` turns it off (my call: the database check makes it safe, and a
-  default-off cache would not serve the daily loop). `--no-cache` on a generic project is a usage error like the other
-  Starlight-only flags (`STARLIGHT_FLAGS`, `commands/import.ts:16`).
-- Report: `StarlightImportDetails.cache` is always present: `{ enabled, hits, misses, note }` (`note` is `null` or one line:
-  a discarded cache, a refused symbolic link, a read-only folder). The CLI prints `cache: <hits> of <n> files reused` only
-  when `enabled` and `hits > 0`, and the note when there is one. It is not in `warnings`, so the raw `report.warnings`
-  order stays pinned (`importConcurrent.test.ts`).
-- Writes: after `planLocales` returns, unless `dryRun`, the cache file is rewritten with this run's entries only (a file
-  deleted from the project drops out); a failure to write is a note, never an error. Nothing is written when `enabled` is
-  false. Two imports at once leave one whole file (atomic rename; last writer wins).
+  default-off cache would not serve the daily loop); on a generic project `--no-cache` is the usual Starlight-only usage error
+  (`STARLIGHT_FLAGS`, `commands/import.ts:16`). It prints `cache: <hits> of <hits+misses> files reused` after the
+  `concurrency` line when `enabled && hits > 0`, and `cache: <note>` as the LAST line, after the per-file outcomes next to the
+  warnings and errors, so a degraded cache is not scrolled away on a large site.
 
 ### 6.7 Edge cases covered
-A file changed during the run (the bytes read are the bytes hashed and the bytes retained: one `readFileSync`, one
-Buffer); non-UTF-8 bytes (the SHA is over the Buffer, the text decode is as today); `.mdx` (mode in the key through
-`ext`); an entry whose `shared` is large or whose body is not localized (stored as is; no special case); a project with
-one file; a file that errors (not cached); a renamed English page (`to` changes for its locale files, so they miss); a
-restored or pruned run (`--restore` and prune read the same loaded data); a symlinked `.mogging/cache` (refused, cold run);
-a read-only checkout (write fails, noted); a corrupt cache (cold, noted); an expired licence (no cache read touches the
-guard, `writeRun` is unchanged).
+Non-UTF-8 bytes (the SHA is over the Buffer); `.mdx` (mode through `ext`); one file; a file that errors (not cached, the same
+error on every run); a renamed English page (`to` changes, so its locale files miss); `--restore` and `--prune` (they read
+the same loaded data, rebuilt where they need content); a symlinked `.mogging/cache` (refused, cold run); a read-only checkout;
+a corrupt, oversized, FIFO or hostile cache file; an expired licence (a read-only warm run never touches the guard: the cache
+changes no write; a run that must write aborts before the cache is written); a forged entry (6.8).
 
 ### 6.8 Trust model (my call)
-The cache is trusted like the project's own files: it sits in the project root, is not shared, and a person who can plant
-a cache file can already change the files themselves. A forged or stale entry can only make a file look `unchanged` or
-cause a write; data that is written always comes from the file's real bytes (the lazy rebuild), never from the cache.
-`--no-cache` bypasses it, and deleting `.mogging/cache` is always safe.
+The cache is trusted like the project's own files: it sits in the project root, is not shared, and a person who can plant a
+cache file can already change the files. By 6.4 a forged or stale entry can only make a file look `unchanged` (an omission) or
+trigger a rebuild; it can never put a value into the database. `--no-cache` bypasses it, and deleting `.mogging/cache` is
+always safe.
 
-## 7. Success measures (measured by the controller, top level, idle, two runs each, range quoted)
-On the realistic perf arm (section 8) against the Step 0 baseline taken on the same machine in the same session:
-unchanged re-import (warm cache) at least 10x; 1%-changed (120 files) at least 8x; first import at most +5%; 1-file run at
-most +10 ms; peak RSS (warm unchanged) at least 250 MB lower. If the database-side floor (reading and hashing the stored
-heads) makes the 10x bar unreachable, the plan stops at the Step 0 measurement and the owner decides.
+## 7. Success measures (controller, top level, idle, two runs each, range quoted, background load stated uncontrolled)
+Each scenario runs in its own process, because `process.resourceUsage().maxRSS` never decreases within one. Against the
+Step 0 baseline on the same machine in the same session: unchanged re-import (warm) at least 10x; 1%-changed (120 files) at
+least 8x and within 5 s of the unchanged; first import at most +5%; a 1-page project at most +10 ms warm-process and +100 ms
+cold CLI; peak RSS (warm unchanged, own process) at least 250 MB below the baseline's. If the database-side floor (reading and
+hashing the stored heads, about 10 s of hashing plus the read, agy's estimate) makes 10x unreachable, the plan stops at the
+measurement and the owner decides.
 
-## 8. Step 0: the realistic perf arm
-A second gated arm in `packages/markdown/test/starlight/perf.test.ts` builds 2,000 pages x 6 locales from the 20 doc pages
-of `test/corpus` (not `README.md`), each file given its own front matter (`title`, `description`) and a unique first
-heading so every file is distinct, then times: first import (concurrency 8), unchanged re-import, a 1%-changed re-import
-(120 files get one appended line), a 1-file re-import; it prints wall time, query count and peak RSS per run. Its first
-use is the baseline, before any cache code exists.
+## 8. Step 0: the realistic perf harness
+A script (not a vitest arm) `packages/markdown/test/starlight/perfRealistic.ts`, run with `tsx` by the controller, builds 2,000
+pages x 6 locales from the 20 doc pages of `test/corpus` (not `README.md`), each file with its own front matter (`title`,
+`description`) and a unique first heading so every file is distinct, on a persistent schema, and times one scenario per
+process: `seed` (first import, concurrency 8), `unchanged`, `changed` (120 files get one appended line), and `one` (a separate
+1-page project, cold then warm). Each prints wall time, query count and `maxRSS`.
 
 ## 9. Left to the builder
-Names of private helpers; the exact probe text of the fingerprint (it must cover the constructs listed in 6.3); how
-`loadFile` is split between a pure function and the cache wrapper; the wording of the CLI line and of the notes.
+Names of private helpers; the exact probe text (it must cover 6.3); how `loadFile` splits between a pure function and the cache
+wrapper; the wording of notes and the CLI line.
 
-## 10. Self-audit of this document
-Requirements to sections: G1 to G3 -> 7; G4 -> 6.4 and the parity tests of the plan; storage -> 6.1, 6.2; invalidation
--> 6.3; surfaces -> 6.6; the lazy planner -> 6.5; edge cases -> 6.7; the baseline -> 8. Open, with where each resolves:
-the real size of the database-side floor (Step 0 measurement, decides whether 10x is reachable); whether `.mdx` pages
-change the speed-up (plan task for an `.mdx` fixture); the CLI wording (plan task 6).
+## 10. Panel ledger (round 1, agy, all verified before folding) and self-audit
+F1 eager reads at `:224,:315,:319,:638` -> 6.4, 6.5, plan Tasks 5 and 6; F2 `shared` written from the cache -> 6.4, 6.8, 6.2
+validation; F3 test gates -> `rebuilt` counter, raw warnings order, `statementCounts`/licence/verify/restore/prune/accept arms
+(plan Tasks 5 and 6), per-process RSS (8); F4 golden coverage -> 6.3; F5 retained text, double hashing, rewrites -> 6.2, 6.5, 6.6;
+F6 fingerprint cost and coverage -> G3, 6.3, 7; F7 read/write ordering, note merge -> 6.6; F8 citations, byte units,
+errored-file counting -> 6.2, 6.6, this section; F9 unexecutable steps -> 8 and the plan; F10 note at the bottom, error
+message -> 6.5, 6.6. Requirements to sections: G1 to G3 -> 7; G4 -> 6.4 and the parity tests; storage 6.1, 6.2; invalidation
+6.3; surfaces 6.6; lazy values 6.5. Open, with where each resolves: the real size of the database-side floor (Task 9
+measurement, decides whether 10x is reachable); the speed-up on `.mdx` pages (deferred to `TODO.md`); the cold fingerprint cost
+(Task 9 measures it; if above 100 ms the probe is reduced).
