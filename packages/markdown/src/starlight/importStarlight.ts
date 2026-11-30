@@ -11,7 +11,7 @@ import type { Tx, WriteRun } from "@mogging/core/internal";
 import type {
   CacheDetails, FileMessage, FileOutcome, ImportInput, ImportReport, SafetyStop, StarlightImportOptions,
 } from "../import.js";
-import { classifyEarlier, classifyHeads, missingLocalized } from "./classify.js";
+import { classifyEarlier, classifyHeads, classifyHeadsByDigest, missingLocalized } from "./classify.js";
 import type { FileClass } from "./classify.js";
 import { computeFile, loadFile } from "./loadFile.js";
 import type { ComputedFile, LoadedFile } from "./loadFile.js";
@@ -19,7 +19,6 @@ import { cacheContext, readCache, writeCache } from "./parseCache.js";
 import type { CacheEntry } from "./parseCache.js";
 import { rebaseTree, rebaseValueAt } from "./rebase.js";
 import type { StarlightLayout } from "./layout.js";
-import { readStarlightFile, splitPage } from "./frontMatter.js";
 import { present } from "./present.js";
 import { scanDocs } from "./scan.js";
 import type { Scan, ScannedFile } from "./scan.js";
@@ -552,10 +551,16 @@ function draftOf(layout: StarlightLayout, shared: Rec): boolean | undefined {
 /**
  * The follows-English report of one locale file (spec 5.9): every key whose value the file sets and English does
  * not set the same way, once per key, and every unmapped key only the file has. The draft key and the union toggles
- * are handled by their own rules. Each message starts with `<key>: `.
+ * are handled by their own rules. Each message starts with `<key>: `. It never reads the file's localized values, so
+ * a cached file is reported without a rebuild (spec 6.4).
+ *
+ * @param layout the validated Starlight layout.
+ * @param file the file's canonical shared values and the union `value` names it holds (`present`).
+ * @param english the English page's canonical shared values.
+ * @returns the messages, in layout order, then the passthrough keys in name order.
  */
 function followsReport(
-  layout: StarlightLayout, file: { shared: Rec; localized: Rec }, english: Rec,
+  layout: StarlightLayout, file: { shared: Rec; unionPresent: ReadonlySet<string> }, english: Rec,
 ): string[] {
   const out: string[] = [];
   for (const e of layout.entries) {
@@ -567,7 +572,7 @@ function followsReport(
       // `true` means "use the generated link", the same as absent (spec 5.9): only `false` is a setting.
       const fileToggle = file.shared[e.toggle] === false ? false : undefined;
       const englishToggle = english[e.toggle] === false ? false : undefined;
-      const fileHas = Object.hasOwn(file.shared, e.toggle) || present(file.localized[e.value]);
+      const fileHas = Object.hasOwn(file.shared, e.toggle) || file.unionPresent.has(e.value);
       if (fileHas && fileToggle !== englishToggle) out.push(`${key}: ${FOLLOWS}`);
     }
   }
@@ -591,6 +596,15 @@ function followsReport(
  * classifies it (against the heads of the plan's page reads, then, for the files that matched neither head and whose
  * locale has rows, against the earlier published versions in one batched read per locale), applies `--restore`, the
  * follows-English report and the locale-draft rule, and decides what the apply phase does. Nothing is written.
+ *
+ * Every file is loaded with `loadFile` (through the import cache when it is on, spec 6.4, 6.5), and its first
+ * classification is taken from its digest. A file whose digest says `published`, or `pending` with no publish to do,
+ * is decided without its values. Every other file (a page this run creates, a digest matching neither head, a
+ * `pending` file the run would publish over a `DRAFT_HUMAN` draft) is rebuilt from its bytes with `LoadedFile.real()`
+ * in the classification loop, before any later decision, and classified again from its real values; every read of
+ * its localized values comes after that, so whatever is written comes from the file. A rebuild failure is thrown from
+ * here, outside every per-file `try`, and stops the import. The split warnings are pushed after the classification,
+ * in file order, so a rebuilt file reports its real ones.
  */
 async function planLocales(
   plan: Plan, input: ImportInput & { starlight: StarlightImportOptions },
@@ -618,10 +632,22 @@ async function planLocales(
     file: ScannedFile;
     page: SourcePage | null;
     record: DocumentRecord | null;
-    localized: Rec;
-    shared: Rec;
+    /** The file as loaded: its fields are the cached ones until `real()` rebuilds it, the real ones after. */
+    loaded: LoadedFile;
+    /** The canonical shared values: `loaded.shared` (cached on a hit that is not rebuilt). */
+    readonly shared: Rec;
+    /** The canonical localized values: `loaded.localized`, which rebuilds a hit, so read only after the decision. */
+    readonly localized: Rec;
   };
+  const cand = (file: ScannedFile, page: SourcePage | null, record: DocumentRecord | null, loaded: LoadedFile): Cand => ({
+    file, page, record, loaded,
+    get shared() { return loaded.shared; },
+    get localized() { return loaded.localized; },
+  });
   const cands: Cand[] = [];
+  // The warnings of the read loop, in file order: a file's split warnings are taken from `loaded` once its decision
+  // is taken (after the classification loop), so a rebuilt file reports its real ones.
+  const early: Array<{ file: string; message: string } | Cand> = [];
   for (const f of files) {
     if (f.error !== null) { plan.errors.set(f.path, f.error); setOutcome(f.path, "error", null); continue; }
     // (1) the document: a page of this run (new pages included), else a live document holding the slug.
@@ -636,19 +662,22 @@ async function planLocales(
       if (found !== undefined && !pruned.has(found.id)) { record = found; live = true; }
     }
     if (!live) {
-      plan.warnings.push({ file: f.path, message: `no live document for the slug "${f.slug}"; the file is not imported` });
+      early.push({ file: f.path, message: `no live document for the slug "${f.slug}"; the file is not imported` });
       setOutcome(f.path, "skipped", null);
       continue;
     }
-    // (2) read, split, un-rebase to the English page's place.
+    // (2) read, split, un-rebase to the English page's place (a cache hit does none of it until it is rebuilt).
     try {
       const english = sourcePathBySlug.get(f.slug) ?? `${sourceBase}/${f.rel}`;
-      const parsed = readStarlightFile(fs.readFileSync(path.join(input.dir, ...f.path.split("/")), "utf8"));
-      const split = splitPage(layout, col, parsed, f.ext === ".mdx" ? "mdx" : "md");
-      const canon = canonical(layout, col, f.path, split.shared, split.localized, english);
-      if (canon.errors.length > 0) throw new ValidationError(canon.errors[0]!);
-      for (const w of split.warnings) plan.warnings.push({ file: f.path, message: w });
-      cands.push({ file: f, page, record, localized: canon.localized, shared: canon.shared });
+      const abs = path.join(input.dir, ...f.path.split("/"));
+      const loaded = loadFile({
+        layout, col, path: f.path, abs, to: english, ext: f.ext, buf: fs.readFileSync(abs),
+        entry: plan.cache.enabled ? plan.cache.entries.get(f.path) : undefined, verify: plan.cache.verify,
+      });
+      if (plan.cache.enabled) plan.cache.loaded.set(f.path, loaded);
+      const c = cand(f, page, record, loaded);
+      cands.push(c);
+      early.push(c);
     } catch (e) {
       plan.errors.set(f.path, msg(e));
       setOutcome(f.path, "error", record?.id ?? null);
@@ -665,14 +694,22 @@ async function planLocales(
   }
   const hasRows = (c: Cand): boolean => c.record !== null && rows.has(`${c.record.id}\0${c.file.locale}`);
 
-  // (3) classify against the heads; the earlier-version pass only for the files that matched neither head.
+  // (3) classify against the heads; the earlier-version pass only for the files that matched neither head. The first
+  // pass reads the file's digest. The cache may only decide "nothing to do" (spec 6.4): a file with no document yet,
+  // one the digest matches to neither head, and a `pending` one this run would publish over a `DRAFT_HUMAN` draft are
+  // rebuilt here, before any later decision reads them, and classified again from their real values.
   const classes = new Map<Cand, FileClass>();
   const needEarlier = new Map<string, Cand[]>();
   for (const c of cands) {
     const pair = c.record?.locales[c.file.locale];
-    const first = classifyHeads(layout, col, c.localized, {
-      published: pair?.published?.data ?? null, draft: pair?.draft?.data ?? null,
-    });
+    const heads = { published: pair?.published?.data ?? null, draft: pair?.draft?.data ?? null };
+    let first = classifyHeadsByDigest(col, { compareHash: c.loaded.compareHash, dropNames: c.loaded.dropNames }, heads);
+    const needsContent = c.record === null || first === null
+      || (first === "pending" && input.publish === true && pair?.draft?.state === "DRAFT_HUMAN");
+    if (needsContent) {
+      c.loaded.real();
+      first = classifyHeads(layout, col, c.localized, heads);
+    }
     if (first !== null) classes.set(c, first);
     else if (!hasRows(c)) classes.set(c, "hand work");
     else needEarlier.set(c.file.locale, [...(needEarlier.get(c.file.locale) ?? []), c]);
@@ -686,6 +723,13 @@ async function planLocales(
       }
     }
     for (const c of group) classes.set(c, classifyEarlier(layout, col, c.localized, byDoc.get(c.record!.id) ?? []));
+  }
+
+  // The read loop's warnings, in file order, now that every rebuild is done. Nothing pushed a warning since the read
+  // loop, so the raw order is the one of a run without the cache.
+  for (const w of early) {
+    if ("loaded" in w) for (const m of w.loaded.warnings) plan.warnings.push({ file: w.file.path, message: m });
+    else plan.warnings.push(w);
   }
 
   const items: LocaleItem[] = [];
@@ -705,7 +749,7 @@ async function planLocales(
 
     // (5) the follows-English report.
     const english = c.page?.shared ?? c.record?.shared.published?.data ?? {};
-    for (const m of followsReport(layout, c, english)) warn(m);
+    for (const m of followsReport(layout, { shared: c.shared, unionPresent: new Set(c.loaded.unionPresent) }, english)) warn(m);
 
     // (6) the locale-draft rule.
     const fileDraft = draftOf(layout, c.shared);
@@ -751,7 +795,9 @@ async function planLocales(
       else warn(`incomplete translation (missing ${missing.join(", ")}); the pending draft is not published`);
     }
 
-    items.push({ file: f, record: c.record, pageFile: c.record === null ? c.page!.file.path : null, data: c.localized, act });
+    // `localized` is read only for a save (every save is a rebuilt or a missed file): the apply reads `data` only then.
+    const data = act.kind === "save" ? c.localized : {};
+    items.push({ file: f, record: c.record, pageFile: c.record === null ? c.page!.file.path : null, data, act });
     setOutcome(f.path, act.kind === "none" ? "unchanged" : "updated", c.record?.id ?? null);
     if (act.kind === "publish" || (act.kind === "save" && act.publish)) plan.outcomes.get(f.path)!.published = true;
   }
@@ -855,8 +901,8 @@ async function applyLocales(plan: Plan, lp: LocalePlan, effective: number): Prom
  * returns the plan's report and writes nothing. The locale files follow in a second plan-then-apply pass: day-one
  * translations are saved untracked and published, later files are classified (`published`, `pending` and `behind`
  * write nothing, `hand work` is saved as a human draft), and the follows-English report and the locale-draft rule
- * run on every file. With `starlight.cache` the source files are loaded through the import cache (spec 6.4 to 6.6),
- * which can only decide that a page has nothing to do; the cache file is written after the locale pass, never on a
+ * run on every file. With `starlight.cache` the source and locale files are loaded through the import cache (spec 6.4
+ * to 6.6), which can only decide that a file has nothing to do; the cache file is written after the locale pass, never on a
  * dry run or when an exception escapes, and only when something in it changed.
  *
  * @param ctx engine context; the licence-guarded writes check the licence and the actor.

@@ -4,13 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import type { Sql } from "postgres";
-import { deleteDocument, getDocument, migrate, publish, saveDraft, unpublish } from "@mogging/core";
+import { approve, deleteDocument, getDocument, migrate, publish, recordAiDraft, saveDraft, unpublish } from "@mogging/core";
 import type { Ctx } from "@mogging/core";
 import { defineStarlightLayout } from "../../src/index.js";
 import { importFolder } from "../../src/import.js";
 import type { ImportReport, StarlightImportOptions } from "../../src/import.js";
 import { withTestDb } from "../db.js";
-import { config, ctxFor, layout, layoutInput, project } from "./fixtures.js";
+import { localizedDigest, sameLocalizedDigest } from "../../src/starlight/classify.js";
+import { config, ctxFor, docs, layout, layoutInput, project } from "./fixtures.js";
 import { dumpEndState, normalizeReport } from "./endState.js";
 import type { EndState } from "./endState.js";
 
@@ -72,6 +73,9 @@ const FORGED: Record<string, unknown> = {
 
 const OFF = { enabled: false, hits: 0, misses: 0, rebuilt: 0, note: null };
 
+/** The project-relative paths of the seeded files (three pages, each with `de` and `zh-cn`), in the cache file's order. */
+const ALL = ["a", "b", "c", "de/a", "de/b", "de/c", "zh-cn/a", "zh-cn/b", "zh-cn/c"].map((p) => `${D}/${p}.md`);
+
 /** One import's raw report and the stored end state after it. */
 type Step = { report: ImportReport; state: EndState };
 
@@ -90,10 +94,12 @@ type Arm = {
  * then compares every recorded import: the normalized report (`cache` left out), the raw unsorted warnings and the
  * stored end state must be equal. The cache-off arm must report `OFF` and create no `.mogging` folder.
  *
+ * @param opts.verify the cache arm also passes `cacheVerify: true` (every hit is checked against the pipeline).
  * @returns the cache-on arm's recorded imports, for the test's own `details.cache` assertions.
  */
-async function twin(script: (arm: Arm) => Promise<void>): Promise<Step[]> {
+async function twin(script: (arm: Arm) => Promise<void>, opts: { verify?: boolean } = {}): Promise<Step[]> {
   const arms: Record<"off" | "on", Step[]> = { off: [], on: [] };
+  const verify = opts.verify === true;
   for (const name of ["off", "on"] as const) {
     await withTestDb(async (sql) => {
       await migrate(sql);
@@ -103,7 +109,8 @@ async function twin(script: (arm: Arm) => Promise<void>): Promise<Step[]> {
       const arm: Arm = {
         cache, sql, ctx, root,
         run: async (opts = {}, publish = false) => {
-          const starlight: StarlightImportOptions = { layout, ...opts, ...(cache ? { cache: true } : {}) };
+          const on = cache ? { cache: true, ...(verify ? { cacheVerify: true } : {}) } : {};
+          const starlight: StarlightImportOptions = { layout, ...opts, ...on };
           const report = await importFolder(ctx, { dir: root, publish, starlight });
           arms[name].push({ report, state: await dumpEndState(sql) });
           return report;
@@ -147,7 +154,7 @@ describe("the Starlight import cache (source pages)", () => {
       if (arm.cache) {
         expect(fs.existsSync(cacheFile(arm.root))).toBe(true);
         expect(fs.readFileSync(path.join(arm.root, ...GITIGNORE.split("/")), "utf8")).toBe("*\n");
-        expect(Object.keys(readDoc(arm.root).entries).sort()).toEqual([`${D}/a.md`, `${D}/b.md`, `${D}/c.md`]);
+        expect(Object.keys(readDoc(arm.root).entries).sort()).toEqual(ALL);
       }
       const before = arm.cache ? stamp(arm.root) : null;
       const second = await arm.run();
@@ -157,9 +164,9 @@ describe("the Starlight import cache (source pages)", () => {
       const third = await arm.run();
       expect(Object.entries(outcomes(third)).filter(([, o]) => o === "updated").map(([f]) => f)).toEqual(["b.md"]);
     });
-    expect(cacheOf(on[0]!)).toEqual({ enabled: true, hits: 0, misses: 3, rebuilt: 0, note: null });
-    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 0, note: null });
-    expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 2, misses: 1, rebuilt: 0, note: null });
+    expect(cacheOf(on[0]!)).toEqual({ enabled: true, hits: 0, misses: 9, rebuilt: 0, note: null });
+    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 0, note: null });
+    expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 8, misses: 1, rebuilt: 0, note: null });
   });
 
   test("a forged localizedHash on a page whose head changed underneath is healed: the real values are written", async () => {
@@ -183,8 +190,8 @@ describe("the Starlight import cache (source pages)", () => {
       await arm.run();
       if (before !== null) expect(stamp(arm.root)).toEqual(before);
     });
-    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 1, note: null });
-    expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 0, note: null });
+    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 1, note: null });
+    expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 0, note: null });
   });
 
   test("a forged draft: false on a new draft: true page does not create it (the new page is rebuilt first)", async () => {
@@ -204,10 +211,10 @@ describe("the Starlight import cache (source pages)", () => {
       if (arm.cache) expect(stamp(arm.root).bytes, "the healed entry is written back").toBe(pristine);
       await arm.run();
     });
-    expect(cacheOf(on[0]!)).toEqual({ enabled: true, hits: 0, misses: 4, rebuilt: 0, note: null });
-    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 4, misses: 0, rebuilt: 1, note: null });
+    expect(cacheOf(on[0]!)).toEqual({ enabled: true, hits: 0, misses: 10, rebuilt: 0, note: null });
+    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 10, misses: 0, rebuilt: 1, note: null });
     // A page with no document is rebuilt on every run; the entry is no longer forged, so nothing is rewritten.
-    expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 4, misses: 0, rebuilt: 1, note: null });
+    expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 10, misses: 0, rebuilt: 1, note: null });
   });
 
   test("an unchanged source page with empty source-locale values stays unchanged on a warm run", async () => {
@@ -222,7 +229,7 @@ describe("the Starlight import cache (source pages)", () => {
       expect(second.errors).toEqual([]);
       expect(outcomes(second)["e.md"]).toBe("unchanged");
     });
-    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 4, misses: 0, rebuilt: 0, note: null });
+    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 10, misses: 0, rebuilt: 0, note: null });
   });
 
   test("a warm unpublish and a warm soft delete equal cache off", async () => {
@@ -234,8 +241,10 @@ describe("the Starlight import cache (source pages)", () => {
       await deleteDocument(arm.ctx, { docId: (await docOf(arm.ctx, "b")).id });
       await arm.run();
     });
-    expect(cacheOf(on[1]!)).toMatchObject({ hits: 3, misses: 0, rebuilt: 1, note: null });
-    expect(cacheOf(on[2]!)).toMatchObject({ hits: 3, misses: 0, rebuilt: 1, note: null });
+    // The unpublished English page is rebuilt (1); its locale files still equal their published heads.
+    expect(cacheOf(on[1]!)).toMatchObject({ hits: 9, misses: 0, rebuilt: 1, note: null });
+    // The soft-deleted page is a new page (rebuilt), and so is the document of its two locale files (`record === null`).
+    expect(cacheOf(on[2]!)).toMatchObject({ hits: 9, misses: 0, rebuilt: 3, note: null });
   });
 
   test("a changed layout (one more entry) discards the cache", async () => {
@@ -247,10 +256,10 @@ describe("the Starlight import cache (source pages)", () => {
       await arm.run({ layout: wider });
     });
     expect(cacheOf(on[1]!)).toEqual({
-      enabled: true, hits: 0, misses: 3, rebuilt: 0,
+      enabled: true, hits: 0, misses: 9, rebuilt: 0,
       note: "import cache ignored: built by a different version, layout, collection or runtime",
     });
-    expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 0, note: null });
+    expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 0, note: null });
   });
 
   for (const [name, text] of [["corrupt", "{not json"], ["0-byte", ""]] as const) {
@@ -262,8 +271,8 @@ describe("the Starlight import cache (source pages)", () => {
         await arm.run();
         await arm.run();
       });
-      expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 0, misses: 3, rebuilt: 0, note: "import cache ignored: not valid JSON" });
-      expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 0, note: null });
+      expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 0, misses: 9, rebuilt: 0, note: "import cache ignored: not valid JSON" });
+      expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 0, note: null });
     });
   }
 
@@ -278,8 +287,8 @@ describe("the Starlight import cache (source pages)", () => {
       await arm.run({ dryRun: true });
       if (before !== null) expect(stamp(arm.root)).toEqual(before);
     });
-    expect(cacheOf(on[0]!)).toEqual({ enabled: true, hits: 0, misses: 3, rebuilt: 0, note: null });
-    expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 2, misses: 1, rebuilt: 0, note: null });
+    expect(cacheOf(on[0]!)).toEqual({ enabled: true, hits: 0, misses: 9, rebuilt: 0, note: null });
+    expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 8, misses: 1, rebuilt: 0, note: null });
   });
 
   test("a symbolic link at .mogging/cache is refused with a note and nothing is written through it", async () => {
@@ -297,7 +306,7 @@ describe("the Starlight import cache (source pages)", () => {
     const refused = "refusing to write through a symbolic link: .mogging/cache";
     for (const s of on) {
       expect(cacheOf(s)).toEqual({
-        enabled: true, hits: 0, misses: 3, rebuilt: 0,
+        enabled: true, hits: 0, misses: 9, rebuilt: 0,
         note: `import cache ignored: ${refused}; import cache not written: ${refused}`,
       });
     }
@@ -315,8 +324,8 @@ describe("the Starlight import cache (source pages)", () => {
       expect(second.errors).toEqual(first.errors);
       if (before !== null) expect(stamp(arm.root)).toEqual(before);
     });
-    expect(cacheOf(on[0]!)).toEqual({ enabled: true, hits: 0, misses: 3, rebuilt: 0, note: null });
-    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 0, note: null });
+    expect(cacheOf(on[0]!)).toEqual({ enabled: true, hits: 0, misses: 9, rebuilt: 0, note: null });
+    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 0, note: null });
   });
 
   test("prune on a warm cache equals cache off", async () => {
@@ -326,10 +335,11 @@ describe("the Starlight import cache (source pages)", () => {
       fs.rmSync(path.join(arm.root, D, "c.md"));
       const r = await arm.run({ prune: true });
       expect(r.starlight!.pruned).toEqual(["c"]);
-      // The set of paths shrank: the cache is rewritten with this run's files only.
-      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual([`${D}/a.md`, `${D}/b.md`]);
+      // The set of paths shrank: the cache is rewritten with this run's files only. The locale files of the pruned
+      // page are orphans (no live document) before they are read, so they are not loaded and have no entry.
+      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual(ALL.filter((p) => !p.endsWith("/c.md")));
     });
-    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 2, misses: 0, rebuilt: 0, note: null });
+    expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 6, misses: 0, rebuilt: 0, note: null });
   });
 
   test("a safety stop, then acceptNewAndGone, from a warm hit with a forged entry stores the cache-off data", async () => {
@@ -350,8 +360,9 @@ describe("the Starlight import cache (source pages)", () => {
       const accepted = await arm.run({ acceptNewAndGone: true });
       expect(outcomes(accepted)["d.md"]).toBe("created");
     });
-    expect(cacheOf(on[2]!)).toMatchObject({ hits: 3, misses: 0, rebuilt: 1 });
-    expect(cacheOf(on[3]!)).toMatchObject({ hits: 3, misses: 0, rebuilt: 1 });
+    // d.md (a new page) is rebuilt; the locale files of `c` still find the live document `c` and equal its heads.
+    expect(cacheOf(on[2]!)).toMatchObject({ hits: 9, misses: 0, rebuilt: 1 });
+    expect(cacheOf(on[3]!)).toMatchObject({ hits: 9, misses: 0, rebuilt: 1 });
   });
 
   describe("forged entries with cacheVerify off", () => {
@@ -373,8 +384,8 @@ describe("the Starlight import cache (source pages)", () => {
       });
       // Nothing was written: the end state after the forged run equals the one before it (twin compares cache off too).
       expect(on[1]!.state).toEqual(on[0]!.state);
-      expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 1, note: null });
-      expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 0, note: null });
+      expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 1, note: null });
+      expect(cacheOf(on[2]!)).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 0, note: null });
     });
 
     test("(ii) a forged shared on a page whose shared head changed underneath: the write comes from the file", async () => {
@@ -389,7 +400,7 @@ describe("the Starlight import cache (source pages)", () => {
         expect(outcomes(r)["a.md"]).toBe("updated");
         expect((await docOf(arm.ctx, "a")).shared.published!.data).toEqual({ slug: "a" });
       });
-      expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 1, note: null });
+      expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 1, note: null });
     });
 
     // On an existing page the fast path reads only `shared` and `localizedHash`; a forged `title`, `draft` or locale
@@ -409,7 +420,7 @@ describe("the Starlight import cache (source pages)", () => {
           if (arm.cache && field !== "shared") expect(stamp(arm.root).bytes, field).not.toBe(pristine);
         });
         const rebuilt = field === "shared" ? 1 : 0;
-        expect(cacheOf(on[1]!), field).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt, note: null });
+        expect(cacheOf(on[1]!), field).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt, note: null });
       });
     }
   });
@@ -423,7 +434,7 @@ describe("the Starlight import cache (source pages)", () => {
       const run = (opts: Partial<StarlightImportOptions> = {}) =>
         importFolder(ctx, { dir: root, starlight: { layout, cache: true, ...opts } });
       await run();
-      expect(cacheOf(await run({ cacheVerify: true }))).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 0, note: null });
+      expect(cacheOf(await run({ cacheVerify: true }))).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 0, note: null });
       forge(root, "a.md", "localizedHash", FORGED["localizedHash"]);
       const r = await run({ cacheVerify: true });
       expect(r.files.find((f) => f.file === `${D}/a.md`)).toMatchObject({ outcome: "error" });
@@ -431,9 +442,10 @@ describe("the Starlight import cache (source pages)", () => {
         file: `${D}/a.md`,
         message: `import cache verify failed for ${D}/a.md: the cached localizedHash differs from the file`,
       }]);
-      expect(cacheOf(r)).toEqual({ enabled: true, hits: 2, misses: 0, rebuilt: 0, note: null });
+      // a.md errors (counted in neither); its locale files still find the live document `a` and hit.
+      expect(cacheOf(r)).toEqual({ enabled: true, hits: 8, misses: 0, rebuilt: 0, note: null });
       // The file that errored has no entry: the cache is rewritten without it.
-      expect(Object.keys(readDoc(root).entries)).toEqual([`${D}/b.md`, `${D}/c.md`]);
+      expect(Object.keys(readDoc(root).entries)).toEqual(ALL.filter((p) => p !== `${D}/a.md`));
     });
   });
 
@@ -527,15 +539,248 @@ describe("the Starlight import cache (source pages)", () => {
           expect(normalizeReport(r), label).toEqual(normalizeReport(ref.report));
           expect(r.warnings, label).toEqual(ref.report.warnings);
           expect(await dumpEndState(sql), label).toEqual(ref.state);
-          expect(cacheOf(r), label).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 3, note: null });
+          // Every page is new (rebuilt), and so is every locale file's document (`record === null`): 3 + 6.
+          expect(cacheOf(r), label).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 9, note: null });
           // A healed entry is written back (a forged field), else the cache is not rewritten.
           expect(stamp(root).bytes, label).toBe(pristine);
           const before = stamp(root);
           const next = await importFolder(ctx, { dir: root, starlight: { layout, cache: true } });
-          expect(cacheOf(next), label).toEqual({ enabled: true, hits: 3, misses: 0, rebuilt: 0, note: null });
+          expect(cacheOf(next), label).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 0, note: null });
           expect(stamp(root), label).toEqual(before);
         });
       }
     });
+  });
+});
+
+const FOLLOWS = "export will write the English value the next time it writes this file";
+const warningsOf = (r: ImportReport, rel: string): string[] =>
+  r.warnings.filter((w) => w.file === `${D}/${rel}`).map((w) => w.message);
+const counts = (hits: number, misses: number, rebuilt: number) => ({ enabled: true, hits, misses, rebuilt, note: null });
+
+/**
+ * The locale files (spec 6.4): a locale file is decided from its cached digest only when that ends in "nothing to do"
+ * (`published`, or `pending` with no publish to do); every other file is rebuilt from its bytes first. Every case runs
+ * with the cache off and on (`twin` compares the normalized report, the raw warnings and the end state of every
+ * import), and again with `cacheVerify: true` on the cache arm (h), except the cases that forge an entry.
+ */
+describe("the Starlight import cache (locale files)", () => {
+  for (const verify of [false, true]) {
+    const tag = verify ? " (cacheVerify)" : "";
+
+    test(`(a) a locale head turned pending or approved in the database: rebuilt only where the decision needs content${tag}`, async () => {
+      const on = await twin(async (arm) => {
+        seed(arm.root);
+        await arm.run();
+        await arm.run();
+        const { ctx } = arm;
+        // de/a: a human draft equal to the file over a different published head (pending, DRAFT_HUMAN).
+        const a = await docOf(ctx, "a");
+        const pa = a.locales["de"]!.published!.data;
+        await saveDraft(ctx, { docId: a.id, locale: "de", data: { ...pa, title: "Anders" } });
+        await publish(ctx, { docId: a.id, locale: "de" });
+        await saveDraft(ctx, { docId: a.id, locale: "de", data: pa });
+        // de/b: an approved AI draft that differs from the file, whose published head still equals it (published).
+        const b = await docOf(ctx, "b");
+        const srcB = b.locales["en"]!.published!;
+        await recordAiDraft(ctx, {
+          docId: b.id, locale: "de", fields: { title: "KI" }, sourceVersion: srcB.version, sourceHashes: srcB.sourceHashes, provenance: [],
+        });
+        await approve(ctx, { docId: b.id, locale: "de" });
+        // de/c: an approved AI draft equal to the file over a different published head (pending, APPROVED).
+        const c = await docOf(ctx, "c");
+        const pc = c.locales["de"]!.published!.data;
+        await saveDraft(ctx, { docId: c.id, locale: "de", data: { ...pc, title: "Anders" } });
+        await publish(ctx, { docId: c.id, locale: "de" });
+        const srcC = c.locales["en"]!.published!;
+        await recordAiDraft(ctx, {
+          docId: c.id, locale: "de", fields: { title: pc["title"] }, sourceVersion: srcC.version, sourceHashes: srcC.sourceHashes, provenance: [],
+        });
+        await approve(ctx, { docId: c.id, locale: "de" });
+        const quiet = await arm.run();
+        expect(new Set(Object.values(outcomes(quiet)))).toEqual(new Set(["unchanged"]));
+        const published = await arm.run({}, true);
+        expect(Object.entries(outcomes(published)).filter(([, o]) => o !== "unchanged")).toEqual([["de/a.md", "updated"]]);
+        expect((await docOf(ctx, "a")).locales["de"]!.published!.data).toEqual(pa);
+        // de/c stays an unpublished APPROVED draft: only a DRAFT_HUMAN draft is published by the import.
+        expect((await docOf(ctx, "c")).locales["de"]!.draft).toMatchObject({ state: "APPROVED" });
+        await arm.run({}, true);
+      }, { verify });
+      expect(on.map(cacheOf)).toEqual([
+        counts(0, 9, 0),
+        counts(9, 0, 0),
+        // without publish: de/a is pending with nothing to publish, de/b published, de/c pending (APPROVED)
+        counts(9, 0, 0),
+        // with publish: only de/a (pending, DRAFT_HUMAN, publish) needs its content; its English page is unchanged and
+        // is not rebuilt for the completeness check
+        counts(9, 0, 1),
+        // de/a is published now; de/c is pending APPROVED, which the import never publishes
+        counts(9, 0, 0),
+      ]);
+    });
+
+    test(`(b) editing only de/a.md: one miss, that file updated, the others hit and none is rebuilt${tag}`, async () => {
+      const on = await twin(async (arm) => {
+        seed(arm.root);
+        await arm.run();
+        put(arm.root, "de/a.md", page("a-de-2", "Deutsch a zwei"));
+        const r = await arm.run();
+        expect(Object.entries(outcomes(r)).filter(([, o]) => o !== "unchanged")).toEqual([["de/a.md", "updated"]]);
+        expect((await docOf(arm.ctx, "a")).locales["de"]!.draft).toMatchObject({ state: "DRAFT_HUMAN", data: { title: "a-de-2" } });
+      }, { verify });
+      expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 1, 0)]);
+    });
+
+    test(`(c) editing only a.md so followed values change: the locale files still hit and report like cache off${tag}`, async () => {
+      const on = await twin(async (arm) => {
+        seed(arm.root);
+        put(arm.root, "a.md", page("A", "English a", "prev: Back\nsidebar:\n  order: 2\n"));
+        put(arm.root, "de/a.md", page("a-de", "Deutsch a", "prev: Zurück\nsidebar:\n  order: 2\n"));
+        put(arm.root, "zh-cn/a.md", page("a-zh", "Chinese a", "sidebar:\n  order: 2\n"));
+        const first = await arm.run();
+        expect(warningsOf(first, "de/a.md")).toEqual([]);
+        // English turns its prev link off and moves the page: both locale files now differ from what English says.
+        put(arm.root, "a.md", page("A", "English a", "prev: false\nsidebar:\n  order: 3\n"));
+        const r = await arm.run();
+        expect(Object.entries(outcomes(r)).filter(([, o]) => o !== "unchanged")).toEqual([["a.md", "updated"]]);
+        // de/a is a hit: its union value (prev) is read from the entry's unionPresent.
+        // The layout's entries are sorted by path, so prev is reported first.
+        expect(warningsOf(r, "de/a.md")).toEqual([`prev: ${FOLLOWS}`, `sidebar.order: ${FOLLOWS}`]);
+        expect(warningsOf(r, "zh-cn/a.md")).toEqual([`sidebar.order: ${FOLLOWS}`]);
+      }, { verify });
+      expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 1, 0)]);
+    });
+
+    test(`(d) a union value present, absent and {} classifies as cache off does, from the digest${tag}`, async () => {
+      const on = await twin(async (arm) => {
+        seed(arm.root);
+        for (const s of ["a", "b", "c"]) put(arm.root, `${s}.md`, page(s.toUpperCase(), `English ${s}`, "prev: false\n"));
+        put(arm.root, "de/a.md", page("a-de", "Deutsch a", "prev: Zurück\n"));
+        put(arm.root, "de/c.md", page("c-de", "Deutsch c", "prev: {}\n"));
+        await arm.run();
+        // The published heads of de/b (prev absent in the file) and de/c (prev {} in the file) get a prev label: the
+        // comparison ignores a union value the file lacks or holds as {}, so both files still equal their heads.
+        for (const [slug, label] of [["b", "Y"], ["c", "X"]] as const) {
+          const d = await docOf(arm.ctx, slug);
+          await saveDraft(arm.ctx, { docId: d.id, locale: "de", data: { ...d.locales["de"]!.published!.data, prev: { label } } });
+          await publish(arm.ctx, { docId: d.id, locale: "de" });
+        }
+        const r = await arm.run();
+        expect(new Set(Object.values(outcomes(r)))).toEqual(new Set(["unchanged"]));
+        expect(warningsOf(r, "de/a.md")).toEqual([`prev: ${FOLLOWS}`]);
+        expect(warningsOf(r, "de/b.md")).toEqual([]);
+        expect(warningsOf(r, "de/c.md")).toEqual([]);
+      }, { verify });
+      expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(9, 0, 0)]);
+    });
+
+    test(`(f) restore of a warm behind file and of a warm published file${tag}`, async () => {
+      const on = await twin(async (arm) => {
+        seed(arm.root);
+        const original = page("a-de", "Deutsch a");
+        await arm.run();
+        put(arm.root, "de/a.md", page("a-de-2", "Deutsch a zwei"));
+        await arm.run();
+        await arm.run({}, true);
+        // The old file comes back: it equals an earlier published version (behind), first as a miss, then as a hit.
+        put(arm.root, "de/a.md", original);
+        expect((await arm.run()).starlight!.behind).toEqual([`${D}/de/a.md`]);
+        expect((await arm.run()).starlight!.behind).toEqual([`${D}/de/a.md`]);
+        const restored = await arm.run({ restore: [`${D}/de/a.md`] });
+        expect(outcomes(restored)["de/a.md"]).toBe("updated");
+        expect((await docOf(arm.ctx, "a")).locales["de"]!.draft).toMatchObject({ state: "DRAFT_HUMAN", data: { title: "a-de" } });
+        const current = await arm.run({ restore: [`${D}/de/b.md`] });
+        expect(outcomes(current)["de/b.md"]).toBe("unchanged");
+        expect(warningsOf(current, "de/b.md")).toEqual(["already current: the file equals the published translation; nothing was restored"]);
+      }, { verify });
+      expect(on.map(cacheOf)).toEqual([
+        counts(0, 9, 0),
+        counts(8, 1, 0),
+        // de/a is pending (DRAFT_HUMAN) and the run publishes: rebuilt
+        counts(9, 0, 1),
+        counts(8, 1, 0),
+        // behind: the digest matches neither head, so the earlier-version pass needs its content
+        counts(9, 0, 1),
+        // restore of the behind file: the same rebuild, then saved as a human draft
+        counts(9, 0, 1),
+        // restore of a published file: nothing to do; de/a is pending with no publish
+        counts(9, 0, 0),
+      ]);
+    });
+
+    test(`(g) a warm unchanged run rebuilds none of the 9 files, with and without publish${tag}`, async () => {
+      const on = await twin(async (arm) => {
+        seed(arm.root);
+        await arm.run();
+        for (const publishFlag of [false, true]) {
+          const r = await arm.run({}, publishFlag);
+          expect(new Set(Object.values(outcomes(r)))).toEqual(new Set(["unchanged"]));
+        }
+      }, { verify });
+      expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(9, 0, 0), counts(9, 0, 0)]);
+    });
+  }
+
+  // (e) Hand work on a hit: de/a was saved as a pending draft, then the stored draft is replaced underneath, so the
+  // unchanged file equals no head and no published version. It is rebuilt and saved from its real values, with the
+  // union carry-over taking `prev` from the newer human draft. Each cached field is forged in turn: the result is the
+  // cache-off one, and the healed entry is written back (the cache file's bytes are the ones before the forgery). The
+  // case without a forgery also runs with `cacheVerify: true` (h); a forged entry is a verify error by design.
+  const variants: Array<[string | null, boolean]> = [[null, false], [null, true], ...Object.keys(FORGED).map((f): [string, boolean] => [f, false])];
+  for (const [field, verify] of variants) {
+    const label = field === null ? (verify ? " (cacheVerify)" : "") : `, with a forged ${field}`;
+    test(`(e) a hit that must write stores the cache-off data${label}`, async () => {
+      const on = await twin(async (arm) => {
+        seed(arm.root);
+        await arm.run();
+        put(arm.root, "de/a.md", page("a-de-2", "Deutsch a zwei"));
+        await arm.run();
+        const a = await docOf(arm.ctx, "a");
+        const f = a.locales["de"]!.draft!.data;
+        await saveDraft(arm.ctx, { docId: a.id, locale: "de", data: { ...f, title: "Anders", prev: { label: "Y" } } });
+        const pristine = arm.cache ? stamp(arm.root).bytes : null;
+        if (arm.cache && field !== null) forge(arm.root, "de/a.md", field, FORGED[field]);
+        const before = arm.cache ? stamp(arm.root) : null;
+        const r = await arm.run();
+        expect(outcomes(r)["de/a.md"]).toBe("updated");
+        expect(warningsOf(r, "de/a.md")).toEqual(["replaced unpublished DRAFT_HUMAN draft v3 for de"]);
+        const saved = (await docOf(arm.ctx, "a")).locales["de"]!.draft!;
+        expect(saved.state).toBe("DRAFT_HUMAN");
+        expect(saved.data).toEqual({ ...f, prev: { label: "Y" } });
+        if (arm.cache && field !== null) expect(stamp(arm.root).bytes, "the healed entry is written back").toBe(pristine);
+        if (arm.cache && field === null) expect(stamp(arm.root), "nothing healed: not rewritten").toEqual(before);
+        await arm.run();
+      }, { verify });
+      expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 1, 0), counts(9, 0, 1), counts(9, 0, 0)]);
+    });
+  }
+
+  test("(e2) a forged compareHash on a pending file with publish does not publish the stale draft", async () => {
+    let pristine: string | null = null;
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      await arm.run();
+      put(arm.root, "de/a.md", page("a-de-2", "Deutsch a zwei"));
+      await arm.run();
+      const a = await docOf(arm.ctx, "a");
+      const f = a.locales["de"]!.draft!.data;
+      await saveDraft(arm.ctx, { docId: a.id, locale: "de", data: { ...f, title: "Veraltet" } });
+      if (arm.cache) {
+        pristine = stamp(arm.root).bytes;
+        // The entry now says the file equals the stored (stale) draft: the digest classifies it `pending`.
+        const stale = (await docOf(arm.ctx, "a")).locales["de"]!.draft!.data;
+        const dropNames = readDoc(arm.root).entries[`${D}/de/a.md`]!.file["dropNames"] as string[];
+        const compareHash = localizedDigest(layout, docs, stale).compareHash;
+        expect(sameLocalizedDigest(docs, { compareHash, dropNames }, stale), "the forged digest matches the stale draft").toBe(true);
+        forge(arm.root, "de/a.md", "compareHash", compareHash);
+      }
+      const r = await arm.run({}, true);
+      expect(outcomes(r)["de/a.md"]).toBe("updated");
+      const de = (await docOf(arm.ctx, "a")).locales["de"]!;
+      expect(de.published!.data).toEqual(f);
+      expect(de.draft).toBeNull();
+      if (arm.cache) expect(stamp(arm.root).bytes, "the healed entry is written back").toBe(pristine);
+    });
+    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 1, 0), counts(9, 0, 1)]);
   });
 });

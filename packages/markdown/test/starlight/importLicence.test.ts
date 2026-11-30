@@ -171,7 +171,7 @@ describe("the licence guard of a Starlight import", () => {
       }
       const first = await importWith(sql, root, { cache: true });
       expect(first.errors).toEqual([]);
-      expect(first.starlight!.cache).toEqual({ enabled: true, hits: 0, misses: 2, rebuilt: 0, note: null });
+      expect(first.starlight!.cache).toEqual({ enabled: true, hits: 0, misses: 4, rebuilt: 0, note: null });
       await sql`update migrations set applied_at = now() - interval '31 days'`;
       return root;
     }
@@ -192,7 +192,7 @@ describe("the licence guard of a Starlight import", () => {
           const again = await importWith(sql, root, { cache: true });
           expect(again.errors).toEqual([]);
           expect(new Set(again.files.map((f) => f.outcome))).toEqual(new Set(["unchanged"]));
-          expect(again.starlight!.cache).toEqual({ enabled: true, hits: 2, misses: 0, rebuilt: 0, note: null });
+          expect(again.starlight!.cache).toEqual({ enabled: true, hits: 4, misses: 0, rebuilt: 0, note: null });
           expect(stamp(root)).toEqual(before);
         });
       } finally {
