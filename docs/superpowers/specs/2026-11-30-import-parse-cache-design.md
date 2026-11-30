@@ -130,6 +130,11 @@ can only end in "nothing to do":
   `localizedHash`;
 - locale: the file's document exists and the digest classifies it `published`, or `pending` when it will not be published
   (not `input.publish === true` with a `DRAFT_HUMAN` draft), so its act is `none`.
+In `planLocales` the rebuild decision is taken in the classification loop (`:555-563`), before the follows-English report, the
+locale-draft rule and every later read: a candidate is rebuilt when its record is `null`, when the digest classification is
+`null`, or when the digest says `pending` and `input.publish === true` and `pair.draft.state === "DRAFT_HUMAN"`; after a rebuild
+the object-based `classifyHeads` is run on the real values (and the batched `classifyEarlier` pass, `:564-573`, takes its
+files from the same real classification). A forged `compareHash` can therefore never publish a draft that differs from the file.
 Every other file is rebuilt BEFORE any decision that could write or that reads content: `LoadedFile.real()` re-reads the file,
 verifies its SHA-256 against the entry's (a mismatch means it changed during the run: an error naming the file), recomputes
 everything with the pipeline, and the planner takes every later decision from the real values with the object-based functions
@@ -143,12 +148,15 @@ values (a rebuilt page whose real acts are all `none` is `unchanged`, `:325-326`
 When `real()` shows a hit's cached values were wrong, the entry is replaced and the cache file is rewritten (it heals).
 
 ### 6.5 Lazy values
-`loadFile` returns a `LoadedFile`: the cached fields (so `shared` is the entry's current shared values: cached on a fast-path
-hit, real after a rebuild or on a miss; reading it never parses), `hit`, `entry`, `rebuilt` (set once `real()` has rebuilt a hit),
-`real()`, memoized, and the accessor `localized`, which calls `real()` for a hit and is the computed value for a miss. Nothing is retained from the bytes
+`loadFile` returns a `LoadedFile`: the eight cached fields as accessors over the entry's CURRENT `file` (cached on a fast-path
+hit; after `real()` or on a miss, the real values, so `draft`, `title`, `unionPresent`, `warnings` and `shared` never go stale
+after a rebuild; reading them never parses), `hit`, `entry`, `rebuilt` (set once `real()` has rebuilt a hit), `healed`
+(read-only: true when the rebuilt `file` differs from the entry that was passed in, compared by `hashValue`; the entry passed in
+is never mutated), `real()`, memoized, and the accessor `localized`, which calls `real()` for a hit and is the computed value for a miss. Nothing is retained from the bytes
 of a hit (measured by agy: keeping 12,000 decoded strings costs about 234 MB, because 8 of the 20 corpus pages hold code
 points above U+00FF; the file is re-read on demand instead). A page that is `unchanged` exposes the stored published head's source-locale values as its `SourcePage.localized` (equal
-to the file's by the hash test), so `missingFor` (`:608-609`) on a locale file never rebuilds an unchanged English page. The
+to the file's by the hash test; `doc.rec.locales[sourceLocale]?.published?.data ?? {}`, because a page whose source-locale
+values are empty has no such row and is still `unchanged`, `:164`), so `missingFor` (`:608-609`) on a locale file never rebuilds an unchanged English page. The
 planner must not read `localized` on the fast path:
 the source scopes hold `loaded` and its `localizedHash`, the source page record exposes `localized` through
 a getter, `LocaleItem.data` is `act.kind === "save" ? <values> : {}` (it is only read for `save`), and `readable` carries
@@ -188,7 +196,7 @@ changes no write; a run that must write aborts before the cache is written); a f
 The cache is trusted like the project's own files: it sits in the project root, is not shared, and a person who can plant a
 cache file can already change the files. By 6.4 a forged or stale entry can only make a file look `unchanged` (an omission) or
 trigger a rebuild; it can never put a value into the database. Until a rebuild, the informational parts of the report that
-come from the entry (a file's split warnings, the follows-English warnings, a safety stop's titles) can be wrong in the same
+come from the entry (a file's split warnings, the follows-English and locale-draft warnings, a safety stop's titles) can be wrong in the same
 way; `cacheVerify` and `--no-cache` give the real ones. `--no-cache` bypasses it, and deleting `.mogging/cache` is
 always safe.
 
@@ -213,6 +221,7 @@ Names of private helpers; the exact probe text (it must cover 6.3); how `loadFil
 wrapper; the wording of notes and the CLI line.
 
 ## 10. Panel ledger (agy rounds 1 and 2, all verified before folding) and self-audit
+Round 3 (4 findings, a fold audit of round 2): the rebuild for `pending` with `publish` must happen in the classification loop, not before the draft rule (6.4); the loaded fields are accessors over the current entry and `healed` is defined (6.5); `runScenario` keeps its return and takes an optional `onReport` (plan Task 5); `SourcePage.localized` tolerates an absent row (6.5).
 Round 2 (7 findings, a fold audit): `shared` was a getter over `real()` (F1, the cache would have rebuilt every file) -> 6.5;
 the preset's `prev`/`next` keep `drop` non-empty so the one-hash shortcut never applied (F2) -> 6.2; the fast path was too
 wide for new pages, `pending` with `publish`, and a rebuild that finds nothing to do (F3) -> 6.4; a healed entry was never
