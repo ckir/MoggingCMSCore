@@ -96,7 +96,9 @@ An entry is valid when its `sha256` equals the SHA-256 of the file's bytes read 
 run's (`to` is the path the file is un-rebased to: its own path for a source file, the English page's path for a locale
 file; `ext` selects `md` or `mdx` mode). `context` is a SHA-256 over `{ format, fingerprint, layout, collection,
 sourceLocale }` (see 6.3); a different `context` discards the whole file as a cold run. A file with `format` other than 1,
-unparseable JSON, a wrong shape, or reached through a symbolic link is a cold run with a one-line note, never an error.
+unparseable JSON, a wrong shape, larger than `MAX_CACHE_BYTES` (64 MB, checked with `fs.statSync` before reading), or
+reached through a symbolic link is a cold run with a one-line note, never an error. A cache that would serialize to more
+than `MAX_CACHE_BYTES` is not written (a note).
 
 ### 6.3 What invalidates it (my call)
 The key is the file's raw bytes (never mtime), the path, `to`, `ext`, and the `context`. `context` carries:
@@ -104,7 +106,8 @@ The key is the file's raw bytes (never mtime), the path, `to`, `ext`, and the `c
 - a behaviour fingerprint: `hashValue` of the pipeline's output over a fixed probe (a Markdown body with GFM, a directive,
   an image and a link; an MDX body; a front-matter block), so a dependency upgrade that changes the tree, the YAML
   reading, `normalizeValue` or `hashValue` changes the context without a version bump;
-- `hashValue(layout)` and `hashValue(collection)` (both are frozen plain data) and the source locale.
+- `hashValue(layout)` and `hashValue(collection)` (both are frozen plain data) and the source locale;
+- `process.versions.icu` and `process.versions.unicode`, because `String.prototype.normalize` (NFC, `frontMatter.ts:138`) follows the ICU Unicode tables and a probe cannot cover every code point.
 The fingerprint cannot see a change in the pipeline's own code (`splitPage`, `canonical`, `rebase`), so a committed golden
 parse-contract test (`packages/markdown/test/starlight/golden/parse-contract.json`) holds the loaded values of the
 corpus; a change that alters them fails it with a message telling the developer to bump `CACHE_FORMAT` and regenerate.
@@ -122,7 +125,11 @@ see one object, exactly as today. Hits retain each file's text until the plan is
 planner changes from "compute from `localized`" to "use the cached hash and read `localized` only where it needs content":
 `decide` takes the precomputed hash, `classifyHeads` gets a hash variant, `followsReport` reads `unionPresent`, and
 `missingFor`, the union carry-over and the write read `localized` (so a hit that must write still produces its data).
-Errors (`ValidationError` from `readStarlightFile`, `splitPage`, or `canonical`) are never cached and are raised as today.
+Errors (`ValidationError` from `readStarlightFile`, `splitPage`, or `canonical`) are never cached and are raised as today. The
+lazy rebuild runs the same deterministic function on the same bytes and context that succeeded when the entry was made, so it
+cannot throw unless the pipeline changed without `CACHE_FORMAT` being bumped; if it does, the error is rethrown with the
+file's path in its message and the import stops loudly (the remedy is `--no-cache`, and the golden parse-contract test is the
+guard). It is not turned into a per-file `error` outcome, because it would then look like a bad file.
 
 ### 6.6 Options and surfaces
 - SDK: `StarlightImportOptions.cache?: boolean` (default `false`, so existing callers and tests behave as today) and
@@ -146,6 +153,12 @@ one file; a file that errors (not cached); a renamed English page (`to` changes 
 restored or pruned run (`--restore` and prune read the same loaded data); a symlinked `.mogging/cache` (refused, cold run);
 a read-only checkout (write fails, noted); a corrupt cache (cold, noted); an expired licence (no cache read touches the
 guard, `writeRun` is unchanged).
+
+### 6.8 Trust model (my call)
+The cache is trusted like the project's own files: it sits in the project root, is not shared, and a person who can plant
+a cache file can already change the files themselves. A forged or stale entry can only make a file look `unchanged` or
+cause a write; data that is written always comes from the file's real bytes (the lazy rebuild), never from the cache.
+`--no-cache` bypasses it, and deleting `.mogging/cache` is always safe.
 
 ## 7. Success measures (measured by the controller, top level, idle, two runs each, range quoted)
 On the realistic perf arm (section 8) against the Step 0 baseline taken on the same machine in the same session:
