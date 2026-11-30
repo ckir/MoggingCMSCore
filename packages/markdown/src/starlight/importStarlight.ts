@@ -16,6 +16,7 @@ import type { FileClass } from "./classify.js";
 import { rebaseTree, rebaseValueAt } from "./rebase.js";
 import type { StarlightLayout } from "./layout.js";
 import { readStarlightFile, splitPage } from "./frontMatter.js";
+import { present } from "./present.js";
 import { scanDocs } from "./scan.js";
 import type { Scan, ScannedFile } from "./scan.js";
 import type { RichTextRoot } from "../tree.js";
@@ -411,9 +412,6 @@ type LocalePlan = {
   /** Project-relative paths of the files that equal an earlier published version, sorted. */
   behind: string[];
 };
-
-/** Whether `v` holds something: any value but `undefined`, `null` and an empty object. */
-const present = (v: unknown): boolean => v !== undefined && v !== null && !(isPlain(v) && Object.keys(v).length === 0);
 
 /** Whether two values (either may be absent) are equal as canonical JSON. */
 const sameValue = (a: unknown, b: unknown): boolean =>

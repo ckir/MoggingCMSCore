@@ -1,0 +1,312 @@
+{
+  "files": {
+    "01-getting-started.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "a589b9f8d547f9dc1719af0d3e33a93c6c2351dad6178519ac9909e2769f76fc",
+      "compareHash": "a589b9f8d547f9dc1719af0d3e33a93c6c2351dad6178519ac9909e2769f76fc",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "02-vite-assets.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "9f5252f30aaf8a45436797a989630085230f73226ee5847c69e7155b9f33e3c9",
+      "compareHash": "9f5252f30aaf8a45436797a989630085230f73226ee5847c69e7155b9f33e3c9",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "03-hotupdate-hook.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "c00a1c042d2ccdbd46588308dbdd7f1eb825e678256e9591eb00cb1fa0e1c9fb",
+      "compareHash": "c00a1c042d2ccdbd46588308dbdd7f1eb825e678256e9591eb00cb1fa0e1c9fb",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "04-performance.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "c38b8e2e1b71d19cf8851fc2a22510596e9fcec2c51a5d2dd7f9292fd14ac6f9",
+      "compareHash": "c38b8e2e1b71d19cf8851fc2a22510596e9fcec2c51a5d2dd7f9292fd14ac6f9",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "05-asset-handling.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "5af42691aa929baf340a9ea87e11cf1db7ea8193e5b46643fde06ab5954e95dd",
+      "compareHash": "5af42691aa929baf340a9ea87e11cf1db7ea8193e5b46643fde06ab5954e95dd",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "06-dep-pre-bundling.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "96270e266d3819b5878c55bddf14789762d5be9b3aaf170377d762f2a553d160",
+      "compareHash": "96270e266d3819b5878c55bddf14789762d5be9b3aaf170377d762f2a553d160",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "07-vite-cli.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "025b17cce6fcdc5b7237155752a547f37121355979be1686ad130f1e7dd050a3",
+      "compareHash": "025b17cce6fcdc5b7237155752a547f37121355979be1686ad130f1e7dd050a3",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "08-vitepress-cli.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "60876f6fb9696e1065795183be857a4b0d121c28510f58cbc44c9d48c230c30a",
+      "compareHash": "60876f6fb9696e1065795183be857a4b0d121c28510f58cbc44c9d48c230c30a",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "09-using-vue.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "586c401558ede31ffbb3b1340f97159f7b256df177be31eb90b7c5ec4f09f4db",
+      "compareHash": "586c401558ede31ffbb3b1340f97159f7b256df177be31eb90b7c5ec4f09f4db",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "10-env-and-mode.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "74a794d48ff87eb1536c0fb292b602dc2152094bab529e413278544574490fc0",
+      "compareHash": "74a794d48ff87eb1536c0fb292b602dc2152094bab529e413278544574490fc0",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "11-vite-guide-index.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "02429c1ad262fc3ff164fdd4923224c0b6400db47ec55d9b092f39f4091d236f",
+      "compareHash": "02429c1ad262fc3ff164fdd4923224c0b6400db47ec55d9b092f39f4091d236f",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "12-markdown.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "5242e8e5f6710c0614e94bf6da74a61fd624028a92c96965a25dfc2a14656539",
+      "compareHash": "5242e8e5f6710c0614e94bf6da74a61fd624028a92c96965a25dfc2a14656539",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "13-ssr-compat.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "a6358d306b322d85eee336d213c455012c2c5de2f49f6006d4267e9f9bfe1dad",
+      "compareHash": "a6358d306b322d85eee336d213c455012c2c5de2f49f6006d4267e9f9bfe1dad",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "14-data-loading.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "b41b912fa06b6590b4224a427eb132d2358156c91c86cebeaeb9e0c366e404d3",
+      "compareHash": "b41b912fa06b6590b4224a427eb132d2358156c91c86cebeaeb9e0c366e404d3",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "15-runtime-api.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "f90444d31ac125f782a2c6b4049548bfc4eef2d34f2feaf7f52eee9958cfdba9",
+      "compareHash": "f90444d31ac125f782a2c6b4049548bfc4eef2d34f2feaf7f52eee9958cfdba9",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "16-backend-integration.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "70baf06d44bd562f4172abdf69d05ff0561d718cfe1804fa7b731afe42d7dfb5",
+      "compareHash": "70baf06d44bd562f4172abdf69d05ff0561d718cfe1804fa7b731afe42d7dfb5",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "17-custom-theme.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "fb0055517a8440faa87b112707660a919a90bc12e41f6bb7a20552dd64bdeeb7",
+      "compareHash": "fb0055517a8440faa87b112707660a919a90bc12e41f6bb7a20552dd64bdeeb7",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "18-i18n.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "eb3e5d5900548ec07fa01b8e0748b55d06ec9c1eb0fac635aedd721ac5ed7b7a",
+      "compareHash": "eb3e5d5900548ec07fa01b8e0748b55d06ec9c1eb0fac635aedd721ac5ed7b7a",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "19-philosophy.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "e5ae731ede02ce61d13eb4609090f82e59a211cc8b2c3496373dd94c37a60867",
+      "compareHash": "e5ae731ede02ce61d13eb4609090f82e59a211cc8b2c3496373dd94c37a60867",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "20-why.md": {
+      "shared": {},
+      "title": "Corpus page",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "60945115359a6fbe48a86ef854694700e7e81e9dbac59afb3d753e338f40e56a",
+      "compareHash": "60945115359a6fbe48a86ef854694700e7e81e9dbac59afb3d753e338f40e56a",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    },
+    "de/fixture-one.md": {
+      "shared": {
+        "draft": true,
+        "extra": {
+          "custom": "kept"
+        }
+      },
+      "title": "Erste Seite",
+      "draft": true,
+      "warnings": [
+        "sidebar.badge.colour: not part of the field; dropped (the English file keeps it)"
+      ],
+      "localizedHash": "c0d4dc56a54d6581aaaab41359b30f4c24a12f0c4433338e909f24bda28f457d",
+      "compareHash": "c0d4dc56a54d6581aaaab41359b30f4c24a12f0c4433338e909f24bda28f457d",
+      "dropNames": [
+        "next"
+      ],
+      "unionPresent": [
+        "prev"
+      ]
+    },
+    "de/fixture-two.md": {
+      "shared": {},
+      "title": "Zweite Seite",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "6b3a1c333b8ce43440112acdab6cfe9ac2f2702653b1e196f96524c926b2971b",
+      "compareHash": "6b3a1c333b8ce43440112acdab6cfe9ac2f2702653b1e196f96524c926b2971b",
+      "dropNames": [
+        "prev"
+      ],
+      "unionPresent": [
+        "next"
+      ]
+    },
+    "de/fixture-three.mdx": {
+      "shared": {},
+      "title": "Dritte Seite",
+      "draft": false,
+      "warnings": [],
+      "localizedHash": "925a76c338176d72ef1bc192e0b498418180a09c759d3c453a9524e08c96a060",
+      "compareHash": "8b89d1d49346eb0428f9c26275487f5024ff836e1a2d13439298b8a4c1133d5b",
+      "dropNames": [
+        "next",
+        "prev"
+      ],
+      "unionPresent": []
+    }
+  }
+}
