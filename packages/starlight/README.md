@@ -131,7 +131,7 @@ You need Node 22 or newer (Astro 7.4 needs 22.23.4), a Postgres database 16 or n
    ```
 
    The import keeps a parse cache in `.mogging/cache/import.json`, in a folder that ignores itself in git, so a re-import
-   does not parse the pages that did not change. The cache only lets the import skip work: the database is compared on
+   normally does not parse the pages that did not change. The cache only lets the import skip work: the database is compared on
    every run, and anything written comes from the file itself. If you suspect it, `npx mogging import --no-cache`
    ignores it and parses every file.
 

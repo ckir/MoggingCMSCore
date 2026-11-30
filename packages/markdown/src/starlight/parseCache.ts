@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { boolean, defineCollection, defineConfig, hashValue, json, object, richText, slug, text } from "@mogging/core";
 import type { Collection } from "@mogging/core";
-import { markdownToTree } from "../parse.js";
 import { readStarlightFile, splitPage } from "./frontMatter.js";
 import { assertNoSymlink, writeFileAtomic } from "./fsSafe.js";
 import { localizedDigest } from "./classify.js";
@@ -226,7 +225,7 @@ export function behaviourProbe(): unknown[] {
 
 /**
  * The behaviour fingerprint (spec 6.3): `hashValue` of the real import pipeline's output (`readStarlightFile`,
- * `splitPage`, `canonical`, `localizedDigest`, `markdownToTree`) over a fixed probe through a small built-in layout and
+ * `splitPage` (which parses the body with `markdownToTree`), `canonical`, `localizedDigest`) over a fixed probe through a small built-in layout and
  * collection, never the user's. The probe covers a Markdown page with front matter (a YAML anchor and merge key, nested
  * keys, a `fileRefs` value), a GFM table, a task list, strikethrough, an autolink, a labelled and attributed directive,
  * an image and a link; an MDX page with an import, a JSX element and an expression; a cross-folder rebase (`filePath`
