@@ -9,10 +9,14 @@ import type { Collection, Ctx, DocumentRecord, HeadPair } from "@mogging/core";
 import { beginWriteRun, publishWithinRun, saveDraftWithinTx } from "@mogging/core/internal";
 import type { Tx, WriteRun } from "@mogging/core/internal";
 import type {
-  FileMessage, FileOutcome, ImportInput, ImportReport, SafetyStop, StarlightImportOptions,
+  CacheDetails, FileMessage, FileOutcome, ImportInput, ImportReport, SafetyStop, StarlightImportOptions,
 } from "../import.js";
 import { classifyEarlier, classifyHeads, missingLocalized } from "./classify.js";
 import type { FileClass } from "./classify.js";
+import { computeFile, loadFile } from "./loadFile.js";
+import type { ComputedFile, LoadedFile } from "./loadFile.js";
+import { cacheContext, readCache, writeCache } from "./parseCache.js";
+import type { CacheEntry } from "./parseCache.js";
 import { rebaseTree, rebaseValueAt } from "./rebase.js";
 import type { StarlightLayout } from "./layout.js";
 import { readStarlightFile, splitPage } from "./frontMatter.js";
@@ -79,6 +83,20 @@ type Plan = {
   bySlug: Map<string, DocumentRecord>;
   /** The guard-once write run, created lazily by {@link writeRun} at the first write; `null` until then. */
   run: Promise<WriteRun> | null;
+  /** The import cache of this run (spec 6.4 to 6.6); with `enabled: false` every other field stays empty. */
+  cache: {
+    enabled: boolean;
+    /** `cacheVerify`: every hit is also checked against the pipeline's output. */
+    verify: boolean;
+    /** The entries read from the cache file, by project-relative path. */
+    entries: Map<string, CacheEntry>;
+    /** Every readable source file of this run, loaded through the cache, by project-relative path. */
+    loaded: Map<string, LoadedFile>;
+    /** The context digest of this run (`cacheContext`); `""` when the cache is off. */
+    context: string;
+    /** Why the cache file was not used (one line), or `null`. */
+    readNote: string | null;
+  };
 };
 
 /**
@@ -158,12 +176,26 @@ export function canonical(
   return { shared: fix(shared, false), localized: fix(localized, true), errors };
 }
 
-/** Decides what the apply phase does with one scope given its current heads. */
-function decide(pair: HeadPair | undefined, data: Rec): ScopePlan["act"] {
+let emptyHashMemo: string | null = null;
+
+/** `hashValue({})`: the hash of empty values, computed once. */
+const emptyHash = (): string => (emptyHashMemo ??= hashValue({}));
+
+/**
+ * Decides what the apply phase does with one scope given its current heads.
+ *
+ * @param pair the scope's current heads (absent for a new document or a scope with no row).
+ * @param data the scope's values; not read when `known` is given.
+ * @param known the hash of the scope's values (a cached `localizedHash`), used instead of `data`: the values are
+ * empty exactly when it equals `hashValue({})`.
+ * @returns `"none"`, `"publish"` (the draft head equals the values and is publishable) or `"save"`.
+ */
+function decide(pair: HeadPair | undefined, data: Rec, known?: { hash: string }): ScopePlan["act"] {
   const published = pair?.published ?? null;
   const draft = pair?.draft ?? null;
-  if (Object.keys(data).length === 0 && published === null && draft === null) return "none";
-  const hash = hashValue(data);
+  const empty = known === undefined ? Object.keys(data).length === 0 : known.hash === emptyHash();
+  if (empty && published === null && draft === null) return "none";
+  const hash = known === undefined ? hashValue(data) : known.hash;
   if (published !== null && hashValue(published.data) === hash) return "none";
   if (draft !== null && publishable(draft.state) && hashValue(draft.data) === hash) return "publish";
   return "save";
@@ -172,6 +204,12 @@ function decide(pair: HeadPair | undefined, data: Rec): ScopePlan["act"] {
 /**
  * Phase 1 for the source pages: scans the docs folder, reads every source file, reads the collection's documents a
  * page at a time, and computes every outcome, the safety stop and the prune list. Nothing is written.
+ *
+ * With `cache` on (spec 6.4, 6.5) each file is loaded through the import cache, and only one decision is taken from
+ * cached values: an existing page whose two scopes come out `none` from the cached `shared` and `localizedHash` is
+ * `unchanged`. Every other page (a new one first of all, before its `title` or `draft` is read) is rebuilt from its
+ * bytes with `LoadedFile.real()` and decided again from the real values, so whatever is written comes from the file.
+ * A rebuild failure is thrown from here, outside every per-file `try`, and stops the import.
  */
 async function planSource(ctx: Ctx, input: ImportInput & { starlight: StarlightImportOptions }): Promise<Plan> {
   const options = input.starlight;
@@ -188,6 +226,18 @@ async function planSource(ctx: Ctx, input: ImportInput & { starlight: StarlightI
   const srcLinks = scan.symlinks.filter((l) => l.locale === sourceLocale);
   if (scan.sources.length === 0) {
     throw new ValidationError(`no source file found under ${layout.docsDir} (a wrong directory or an empty checkout?)`);
+  }
+
+  // ---- The import cache: read once the directory, the collection and the source files are known ---------------
+  const cache: Plan["cache"] = {
+    enabled: options.cache === true, verify: options.cacheVerify === true,
+    entries: new Map(), loaded: new Map(), context: "", readNote: null,
+  };
+  if (cache.enabled) {
+    cache.context = cacheContext(layout, col, sourceLocale);
+    const read = readCache(input.dir, cache.context);
+    cache.entries = read.entries;
+    cache.readNote = read.note;
   }
 
   const warnings: FileMessage[] = [...scan.warnings];
@@ -207,23 +257,24 @@ async function planSource(ctx: Ctx, input: ImportInput & { starlight: StarlightI
 
   // ---- Read the source files --------------------------------------------------------------------------------
   const sources = [...scan.sources].sort((a, b) => byText(a.path, b.path));
-  const readable: Array<{ file: ScannedFile; title: string | null; draft: boolean; shared: Rec; localized: Rec }> = [];
+  // A readable file: with the cache off, its values computed now; with it on, the loaded file, whose fields are
+  // accessors over its current entry (cached until `real()` rebuilds it). Never a copy of its localized values.
+  const readable: Array<{ file: ScannedFile; values: ComputedFile | LoadedFile; loaded: LoadedFile | null }> = [];
   const unreadable: string[] = [];
   for (const f of sources) {
     if (f.error !== null) { errors.set(f.path, f.error); unreadable.push(f.path); continue; }
     try {
-      const english = readStarlightFile(fs.readFileSync(path.join(input.dir, ...f.path.split("/")), "utf8"));
-      const split = splitPage(layout, col, english, f.ext === ".mdx" ? "mdx" : "md");
-      const canon = canonical(layout, col, f.path, split.shared, split.localized);
-      if (canon.errors.length > 0) throw new ValidationError(canon.errors[0]!);
-      for (const w of split.warnings) warnings.push({ file: f.path, message: w });
-      readable.push({
-        file: f,
-        title: typeof english.data["title"] === "string" ? english.data["title"] : null,
-        draft: english.data["draft"] === true,
-        shared: canon.shared,
-        localized: canon.localized,
-      });
+      const abs = path.join(input.dir, ...f.path.split("/"));
+      if (cache.enabled) {
+        const loaded = loadFile({
+          layout, col, path: f.path, abs, to: f.path, ext: f.ext, buf: fs.readFileSync(abs),
+          entry: cache.entries.get(f.path), verify: cache.verify,
+        });
+        cache.loaded.set(f.path, loaded);
+        readable.push({ file: f, values: loaded, loaded });
+      } else {
+        readable.push({ file: f, values: computeFile(layout, col, f.path, f.path, f.ext, fs.readFileSync(abs, "utf8")), loaded: null });
+      }
     } catch (e) {
       errors.set(f.path, msg(e));
       unreadable.push(f.path);
@@ -282,7 +333,9 @@ async function planSource(ctx: Ctx, input: ImportInput & { starlight: StarlightI
     .map((d) => ({ doc: d, slug: (d.pub ?? d.draft)! }))
     .sort((a, b) => byText(a.slug, b.slug));
   const fresh = readable.filter((r) => !docOf.has(r.file.path));
-  const added = fresh.map((r) => ({ file: r.file.path, slug: r.file.slug, title: r.title }));
+  // A new page is decided from its real values: rebuilt before its `title` (the stop) or `draft` is read.
+  for (const r of fresh) r.loaded?.real();
+  const added = fresh.map((r) => ({ file: r.file.path, slug: r.file.slug, title: r.values.title }));
 
   // Prune never runs past a source entry it could not read (a new `draft: true` page is not one).
   if (options.prune === true && unreadable.length > 0) {
@@ -311,29 +364,94 @@ async function planSource(ctx: Ctx, input: ImportInput & { starlight: StarlightI
   for (const r of readable) {
     const filePath = r.file.path;
     const doc = docOf.get(filePath) ?? null;
-    const shared: Rec = { slug: normalizeValue(slugField, r.file.slug, "slug"), ...r.shared };
-    const skipped = doc === null && (r.draft || stop !== null);
-    pages.push({ file: r.file, title: r.title, record: doc?.rec ?? null, shared, localized: r.localized, skipped });
-    if (skipped) { setOutcome(filePath, "skipped", null); continue; }
+    const { values, loaded } = r;
+    const slug = normalizeValue(slugField, r.file.slug, "slug");
+    // `values.shared` is the current one: the cached values until a rebuild, the real ones after it.
+    const sharedNow = (): Rec => ({ slug, ...values.shared });
+    // The page record the locale pass reads; `localized` is a getter, so building it never reads the values.
+    const page = (shared: Rec, localized: () => Rec, skipped: boolean): SourcePage => ({
+      file: r.file, title: values.title, record: doc?.rec ?? null, shared, get localized() { return localized(); }, skipped,
+    });
+    const skipped = doc === null && (values.draft || stop !== null);
+    if (skipped) {
+      pages.push(page(sharedNow(), () => values.localized, true));
+      setOutcome(filePath, "skipped", null);
+      continue;
+    }
+    const stored = (): Rec => doc?.rec.locales[sourceLocale]?.published?.data ?? {};
+    let shared = sharedNow();
+    // The one decision taken from cached values (spec 6.4): an existing page whose scopes are both `none`.
+    if (loaded !== null && doc !== null && decide(doc.rec.shared, shared) === "none"
+      && decide(doc.rec.locales[sourceLocale], {}, { hash: loaded.localizedHash }) === "none") {
+      pages.push(page(shared, stored, false));
+      setOutcome(filePath, "unchanged", doc.rec.id, false);
+      continue;
+    }
+    // Anything else is decided from the file's real values: a hit is rebuilt from its bytes first.
+    if (loaded !== null) {
+      loaded.real();
+      shared = sharedNow();
+    }
+    const localized = values.localized;
     const scopes: ScopePlan[] = [
       { locale: "shared", data: shared, act: decide(doc?.rec.shared, shared) },
-      { locale: sourceLocale, data: r.localized, act: decide(doc?.rec.locales[sourceLocale], r.localized) },
+      { locale: sourceLocale, data: localized, act: decide(doc?.rec.locales[sourceLocale], localized) },
     ];
     if (doc === null) {
       // A new document: saved and published, except a localized scope with nothing in it.
-      for (const s of scopes) s.act = Object.keys(s.data).length === 0 && s.locale !== "shared" ? "none" : "save";
+      const empty = loaded === null ? Object.keys(localized).length === 0 : loaded.localizedHash === emptyHash();
+      for (const s of scopes) s.act = empty && s.locale !== "shared" ? "none" : "save";
     }
     const acts = scopes.some((s) => s.act !== "none");
-    if (!acts) { setOutcome(filePath, "unchanged", doc!.rec.id, false); continue; }
+    if (!acts) {
+      pages.push(page(shared, loaded === null ? () => localized : stored, false));
+      setOutcome(filePath, "unchanged", doc!.rec.id, false);
+      continue;
+    }
+    pages.push(page(shared, () => localized, false));
     setOutcome(filePath, doc === null ? "created" : "updated", doc?.rec.id ?? null, true);
     writes.push({ file: r.file, record: doc?.rec ?? null, scopes });
   }
+  // The split warnings, in file order: pushed after the decisions, so a rebuilt file reports its real ones. Nothing
+  // else is pushed between the read and here, so the raw order is the one of a run without the cache.
+  for (const r of readable) for (const w of r.values.warnings) warnings.push({ file: r.file.path, message: w });
 
   const bySlug = new Map<string, DocumentRecord>();
   for (const [slug, d] of byPub) bySlug.set(slug, d.rec);
   for (const [slug, d] of byDraft) if (!bySlug.has(slug)) bySlug.set(slug, d.rec);
 
-  return { ctx, options, col, scan, outcomes, warnings, errors, pages, writes, prune, stop, unsupported, bySlug, run: null };
+  return { ctx, options, col, scan, outcomes, warnings, errors, pages, writes, prune, stop, unsupported, bySlug, run: null, cache };
+}
+
+/**
+ * The cache's part of the report, after writing the cache file when this run must (spec 6.6). Called only when no
+ * exception escaped the run. The file is never written on a dry run, nor when nothing changed: no miss, no healed
+ * entry, the same set of paths as was read, and no read note (so an all-unchanged run on a read-only checkout stays
+ * quiet). The entries written are the current entries of this run's readable files, sorted by path. A write failure
+ * is a note joined to the read note with `"; "`, never an error.
+ *
+ * @param plan the plan, after the apply phases.
+ * @param root the project root.
+ * @param dryRun whether the run was a dry run.
+ * @returns the counts and the note; all zero and `null` when the cache is off.
+ */
+function finishCache(plan: Plan, root: string, dryRun: boolean): CacheDetails {
+  const c = plan.cache;
+  if (!c.enabled) return { enabled: false, hits: 0, misses: 0, rebuilt: 0, note: null };
+  const files = [...c.loaded.values()];
+  const hits = files.filter((l) => l.hit).length;
+  const misses = files.length - hits;
+  const rebuilt = files.filter((l) => l.rebuilt).length;
+  let note = c.readNote;
+  if (!dryRun) {
+    const samePaths = c.loaded.size === c.entries.size && [...c.loaded.keys()].every((p) => c.entries.has(p));
+    if (misses > 0 || files.some((l) => l.healed) || !samePaths || c.readNote !== null) {
+      const paths = [...c.loaded.keys()].sort(byText);
+      const written = writeCache(root, c.context, new Map(paths.map((p) => [p, c.loaded.get(p)!.entry])));
+      if (written !== null) note = note === null ? written : `${note}; ${written}`;
+    }
+  }
+  return { enabled: true, hits, misses, rebuilt, note };
 }
 
 /**
@@ -737,16 +855,20 @@ async function applyLocales(plan: Plan, lp: LocalePlan, effective: number): Prom
  * returns the plan's report and writes nothing. The locale files follow in a second plan-then-apply pass: day-one
  * translations are saved untracked and published, later files are classified (`published`, `pending` and `behind`
  * write nothing, `hand work` is saved as a human draft), and the follows-English report and the locale-draft rule
- * run on every file.
+ * run on every file. With `starlight.cache` the source files are loaded through the import cache (spec 6.4 to 6.6),
+ * which can only decide that a page has nothing to do; the cache file is written after the locale pass, never on a
+ * dry run or when an exception escapes, and only when something in it changed.
  *
  * @param ctx engine context; the licence-guarded writes check the licence and the actor.
  * @param input `dir` is the project root; `starlight` carries the layout and the flags.
- * @returns the per-file outcomes, warnings and errors, and the Starlight details (stop, pruned, unsupported).
+ * @returns the per-file outcomes, warnings and errors, and the Starlight details (stop, pruned, unsupported, cache).
  * @throws {ValidationError} when the directory is missing, the run found no source file at all, `prune` is set
  * while a source entry could not be read, or `starlight.concurrency` is not an integer of at least 1 (checked first,
  * before any statement).
  * @throws {LicenceError} when the evaluation has ended without a key (the run aborts at the first write, before any
  * transaction opens).
+ * @throws {Error} with the cache on, `import cache rebuild failed for <path> (<message>); re-run with --no-cache` when
+ * a cached file that must be rebuilt changed on disk during the run or its pipeline failed (nothing is written).
  * @throws {Error} a database error in the planning reads, or in the prune. A guard failure other than a
  * `LicenceError` (a database error on the licence read, an actor containing U+0000) does not escape: it costs the
  * files it hits, which come back as `error` outcomes.
@@ -757,10 +879,12 @@ export async function importStarlight(
   const concurrency = resolveConcurrency(ctx.sql, input.starlight.concurrency);
   const plan = await planSource(ctx, input);
   const locales = await planLocales(plan, input);
-  if (input.starlight.dryRun !== true) {
+  const dryRun = input.starlight.dryRun === true;
+  if (!dryRun) {
     await applySource(plan);
     await applyLocales(plan, locales, concurrency.effective);
   }
+  const cache = finishCache(plan, input.dir, dryRun);
   const files = [...plan.outcomes.values()].sort((a, b) => byText(a.file, b.file));
   const errors: FileMessage[] = [...plan.errors].map(([file, message]) => ({ file, message })).sort((a, b) => byText(a.file, b.file));
   return {
@@ -768,12 +892,13 @@ export async function importStarlight(
     warnings: plan.warnings,
     errors,
     starlight: {
-      dryRun: input.starlight.dryRun === true,
+      dryRun,
       stop: plan.stop,
       pruned: plan.prune.map((p) => p.slug),
       behind: locales.behind,
       unsupported: plan.unsupported,
       concurrency,
+      cache,
     },
   };
 }
