@@ -584,6 +584,27 @@ describe("mogging import --no-cache", () => {
     });
   });
 
+  test("a partial hit prints hits of hits+misses, the denominator counting every loaded file", async () => {
+    await withDb(async (sql) => {
+      const files = {
+        [`${D}/a.md`]: page("A"), [`${D}/b.md`]: page("B"), [`${D}/de/a.md`]: page("Eins"), [`${D}/de/b.md`]: page("Zwei"),
+      };
+      const root = starlightProject(files);
+      expect((await go(sql, root, ["import"])).code).toBe(0);
+      // One edited English file is a miss; every other file's bytes, `to` and `ext` are unchanged, so each one hits.
+      const edited = [`${D}/a.md`];
+      for (const f of edited) write(root, f, page("A edited"));
+      const total = Object.keys(files).length;
+      const misses = edited.length;
+      const hits = total - misses;
+      expect(hits).toBeGreaterThan(0);
+      expect(misses).toBeGreaterThan(0);
+      const second = await go(sql, root, ["import"]);
+      expect(second.code).toBe(0);
+      expect(reuseLines(second.out)).toEqual([`cache: ${hits} of ${total} files reused`]);
+    });
+  });
+
   test("the reuse line comes right after the concurrency line, before the file lines", async () => {
     await withDb(async (sql) => {
       const root = starlightProject({ [`${D}/a.md`]: page("A") });

@@ -449,6 +449,29 @@ describe("the Starlight import cache (source pages)", () => {
     });
   });
 
+  test("a tampered locale entry with cacheVerify: true is an error outcome naming the locale file", async () => {
+    await withTestDb(async (sql) => {
+      await migrate(sql);
+      const ctx = ctxFor(sql);
+      const root = project({});
+      seed(root);
+      const run = (opts: Partial<StarlightImportOptions> = {}) =>
+        importFolder(ctx, { dir: root, starlight: { layout, cache: true, ...opts } });
+      await run();
+      expect(cacheOf(await run({ cacheVerify: true }))).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 0, note: null });
+      forge(root, "de/a.md", "compareHash", FORGED["compareHash"]);
+      const r = await run({ cacheVerify: true });
+      expect(r.files.find((f) => f.file === `${D}/de/a.md`)).toMatchObject({ outcome: "error" });
+      expect(r.errors).toEqual([{
+        file: `${D}/de/a.md`,
+        message: `import cache verify failed for ${D}/de/a.md: the cached compareHash differs from the file`,
+      }]);
+      // de/a.md errors (counted in neither); the other eight files hit.
+      expect(cacheOf(r)).toEqual({ enabled: true, hits: 8, misses: 0, rebuilt: 0, note: null });
+      expect(Object.keys(readDoc(root).entries)).toEqual(ALL.filter((p) => p !== `${D}/de/a.md`));
+    });
+  });
+
   describe("a rebuild failure stops the import (spec 6.5)", () => {
     const BROKEN = "---\ntitle: [\n---\n";
     const rowCounts = async (sql: Sql): Promise<string> => {
