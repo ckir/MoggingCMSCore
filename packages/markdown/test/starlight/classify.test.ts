@@ -158,44 +158,50 @@ describe("the digest form of the comparison", () => {
   const withPrev = v("A", { prev: { label: "Zurueck" } });
   const mdTree = markdownToTree("Hi\n", { mode: "md" });
   const mdxTree = markdownToTree("Hi\n", { mode: "mdx" });
-  const pairs: Array<[string, Rec, Rec]> = [
-    ["equal", v("A"), v("A")],
-    ["one field differs", v("A"), v("B")],
-    ["a union value absent on the file and present on the version", v("A"), withPrev],
-    ["a union value present on the file and absent on the version", withPrev, v("A")],
-    ["a union value {} on the file", v("A", { prev: {} }), withPrev],
-    ["a union value that differs", v("A", { prev: { label: "Anders" } }), withPrev],
-    ["a richText root mdx on the file, md on the version", v("A", { body: mdxTree }), v("A", { body: mdTree })],
-    ["a richText root md on the file, mdx on the version", v("A", { body: mdTree }), v("A", { body: mdxTree })],
-    ["both empty", {}, {}],
+  const bare = { type: "root", version: 1, children: [] as unknown[] };
+  const loose = (mode: string) => ({ type: "paragraph", mode, children: [] as unknown[] });
+  // Every expected value is worked out by hand from the rule of spec 5.4, not derived from the code under test.
+  const pairs: Array<[string, Rec, Rec, boolean]> = [
+    ["equal", v("A"), v("A"), true],
+    ["one field differs", v("A"), v("B"), false],
+    ["a union value absent on the file and present on the version", v("A"), withPrev, true],
+    ["a union value present on the file and absent on the version", withPrev, v("A"), false],
+    ["a union value {} on the file", v("A", { prev: {} }), withPrev, true],
+    ["a union value that differs", v("A", { prev: { label: "Anders" } }), withPrev, false],
+    ["a richText root mdx on the file, md on the version", v("A", { body: mdxTree }), v("A", { body: mdTree }), true],
+    ["a richText root md on the file, mdx on the version", v("A", { body: mdTree }), v("A", { body: mdxTree }), true],
+    ["a richText root with no mode on the file, md on the version", v("A", { body: bare }), v("A", { body: { ...bare, mode: "md" } }), true],
+    ["a richText root md on the file, no mode on the version", v("A", { body: { ...bare, mode: "md" } }), v("A", { body: bare }), true],
+    ["a richText root with no mode on both sides", v("A", { body: bare }), v("A", { body: bare }), true],
+    ["a richText value that is not a root keeps its mode (differs)", v("A", { body: loose("mdx") }), v("A", { body: loose("md") }), false],
+    ["a richText value that is not a root keeps its mode (equal)", v("A", { body: loose("mdx") }), v("A", { body: loose("mdx") }), true],
+    ["both empty", {}, {}, true],
   ];
 
-  test.each(pairs)("sameLocalizedDigest equals sameLocalized: %s", (_name, file, version) => {
+  test.each(pairs)("sameLocalizedDigest gives the hand-worked answer, and sameLocalized agrees: %s", (_name, file, version, expected) => {
     const digest = localizedDigest(layout, docs, file);
-    expect(sameLocalizedDigest(docs, digest, version)).toBe(sameLocalized(layout, docs, file, version));
+    expect(sameLocalizedDigest(docs, digest, version)).toBe(expected);
+    expect(sameLocalized(layout, docs, file, version)).toBe(expected);
   });
 
   test("the table covers both outcomes", () => {
-    const outcomes = new Set(pairs.map(([, f, ver]) => sameLocalized(layout, docs, f, ver)));
-    expect(outcomes).toEqual(new Set([true, false]));
+    expect(new Set(pairs.map((p) => p[3]))).toEqual(new Set([true, false]));
   });
 
-  test("classifyHeadsByDigest equals classifyHeads", () => {
-    const cases: Array<[string, Rec, { published: Rec | null; draft: Rec | null }]> = [
-      ["published matches", v("A"), { published: v("A"), draft: v("B") }],
-      ["draft matches", v("B"), { published: v("A"), draft: v("B") }],
-      ["neither matches", v("Z"), { published: v("A"), draft: v("B") }],
-      ["both null", v("A"), { published: null, draft: null }],
-      ["both match", v("A"), { published: v("A"), draft: v("A") }],
-      ["published null, draft matches", v("A"), { published: null, draft: v("A") }],
+  test("classifyHeadsByDigest gives the hand-worked label, and classifyHeads agrees", () => {
+    const cases: Array<[string, Rec, { published: Rec | null; draft: Rec | null }, "published" | "pending" | null]> = [
+      ["published matches", v("A"), { published: v("A"), draft: v("B") }, "published"],
+      ["draft matches", v("B"), { published: v("A"), draft: v("B") }, "pending"],
+      ["neither matches", v("Z"), { published: v("A"), draft: v("B") }, null],
+      ["both null", v("A"), { published: null, draft: null }, null],
+      ["both match: published wins", v("A"), { published: v("A"), draft: v("A") }, "published"],
+      ["published null, draft matches", v("A"), { published: null, draft: v("A") }, "pending"],
+      ["published matches through a dropped union value", v("A"), { published: withPrev, draft: null }, "published"],
     ];
-    const seen = new Set<string | null>();
-    for (const [, file, heads] of cases) {
-      const got = classifyHeadsByDigest(docs, localizedDigest(layout, docs, file), heads);
-      expect(got).toBe(classifyHeads(layout, docs, file, heads));
-      seen.add(got);
+    for (const [name, file, heads, expected] of cases) {
+      expect(classifyHeadsByDigest(docs, localizedDigest(layout, docs, file), heads), name).toBe(expected);
+      expect(classifyHeads(layout, docs, file, heads), name).toBe(expected);
     }
-    expect(seen).toEqual(new Set(["published", "pending", null]));
   });
 
   test("dropNames is sorted and holds exactly the union values the file lacks", () => {
@@ -229,6 +235,20 @@ describe("the digest form of the comparison", () => {
     expect(d.dropNames).toEqual([]);
     expect(d.compareHash).not.toBe(hashValue(file));
     expect(d.compareHash).toBe(hashValue({ ...file, body: { ...mdxTree, mode: "md" } }));
+  });
+
+  test("a richText root with no mode forces the second hash, which adds md", () => {
+    const bare = { type: "root", version: 1, children: [] as unknown[] };
+    const d = localizedDigest(layout, docs, v("A", { body: bare }));
+    expect(d.compareHash).toBe(hashValue(v("A", { body: { ...bare, mode: "md" } })));
+    expect(d.compareHash).not.toBe(hashValue(v("A", { body: bare })));
+    const fake = "f".repeat(64);
+    expect(localizedDigest(layout, docs, v("A", { body: bare }), fake).compareHash).not.toBe(fake);
+  });
+
+  test("a richText value that is not a root is left alone and takes the fast path", () => {
+    const file = v("A", { body: { type: "paragraph", mode: "mdx", children: [] } });
+    expect(localizedDigest(layout, docs, file).compareHash).toBe(hashValue(file));
   });
 
   test("a knownHash is returned as given on the fast path, so no second hash is computed", () => {
