@@ -600,9 +600,10 @@ function followsReport(
  * Every file is loaded with `loadFile` (through the import cache when it is on, spec 6.4, 6.5), and its first
  * classification is taken from its digest. A file whose digest says `published`, or `pending` with no publish to do,
  * is decided without its values. Every other file (a page this run creates, a digest matching neither head, a
- * `pending` file the run would publish over a `DRAFT_HUMAN` draft) is rebuilt from its bytes with `LoadedFile.real()`
- * in the classification loop, before any later decision, and classified again from its real values; every read of
- * its localized values comes after that, so whatever is written comes from the file. A rebuild failure is thrown from
+ * `pending` file the run would publish over a `DRAFT_HUMAN` draft) has its real values before any later decision: a
+ * cache hit is rebuilt from its bytes with `LoadedFile.real()` in the classification loop and classified again from
+ * them, while a miss's digest already comes from its real values and is not classified again; every read of its
+ * localized values comes after that, so whatever is written comes from the file. A rebuild failure is thrown from
  * here, outside every per-file `try`, and stops the import. The split warnings are pushed after the classification,
  * in file order, so a rebuilt file reports its real ones.
  */

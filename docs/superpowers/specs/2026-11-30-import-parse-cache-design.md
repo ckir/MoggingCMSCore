@@ -92,7 +92,9 @@ equals `hashValue({})`, which is how the emptiness tests at `:164`, `:323` and `
 `compareHash` and `dropNames` from `localizedDigest` (`hashValue(prepared(col, localized, drop))` and the sorted `drop` set;
 equal to `localizedHash`, so hashed once, when none of the names in `drop` is an own key of the file's localized values and no
 top-level richText root has a mode other than `md`: the preset's `prev` and `next` union entries make `drop` non-empty for
-almost every file, but dropping a key the file does not have changes nothing); `unionPresent` the union `value` names for which
+almost every file, but dropping a key the file does not have changes nothing; a union value written as `{}` in front matter is
+dropped by the splitter (`frontMatter.ts:273`) and never reaches the file's localized values, so the branch of `localizedDigest` that
+sees such a key as an own key in `drop` is reachable only from hand-built records, which `classify.test.ts` still covers); `unionPresent` the union `value` names for which
 `present(localized[n])`.
 An entry is valid when its `sha256` equals the SHA-256 of the file's bytes read this run and its `to` and `ext` equal this
 run's (`to` is the path the file is un-rebased to: its own for a source file, the English page's for a locale file).
@@ -116,7 +118,7 @@ returns an unfrozen object, but it holds no functions), the source locale, and `
 the pipeline's output over a fixed probe that exercises: a Markdown page with front matter including a YAML merge key and
 nested keys, a GFM table, a task list, strikethrough, an autolink, a labelled and attributed directive, an image and a link;
 an MDX page with an import, a JSX element and an expression; a cross-folder rebase (`path` different from `to`) with a
-`fileRefs` value; a union entry (present, absent and `{}`); and `localizedDigest`. It uses a small built-in layout and
+`fileRefs` value; a union entry (present, absent and `{}`, the last of which the splitter drops, 6.2); and `localizedDigest`. It uses a small built-in layout and
 collection, never the user's.
 The fingerprint cannot see a change in the pipeline's own code, so a committed golden parse-contract test pins the whole
 `CachedFile` of the 20 corpus pages and of synthetic locale `.md` and `.mdx` files that cover `fileRefs`, cross-folder

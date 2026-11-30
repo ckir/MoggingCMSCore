@@ -76,4 +76,13 @@ Tracked debt promoted from local anomaly captures (see the clavity open-issues s
 - [ ] `@mogging/markdown` adopt the guard-once write run (`beginWriteRun`, the within-transaction writers) in the generic `importFolder` and in `renamePage`; only the Starlight import uses it today. Recorded 2026-11-19, import write path Task 8.
 - [ ] `@mogging/core` the fused save + publish insert: one statement for a new snapshot that is published at once, instead of a save followed by a publish. Recorded 2026-11-19, import write path Task 8.
 - [ ] `@mogging/markdown` concurrency in the source phase of the Starlight import (only the locale phase runs concurrently, when `starlight.concurrency > 1`). Recorded 2026-11-19, import write path Task 8.
-- [ ] `@mogging/markdown` profile the unchanged-import path (a re-import of 12,000 unchanged files) before any further speed work; consider Rust or Bun only after that profile. Recorded 2026-11-19, import write path Task 8.
+- [x] `@mogging/markdown` profile the unchanged-import path (a re-import of 12,000 unchanged files) before any further speed work; consider Rust or Bun only after that profile. Recorded 2026-11-19, import write path Task 8. Done by the plan `docs/superpowers/plans/2026-11-30-import-parse-cache.md` (the parse cache).
+
+## Import parse cache follow-ups (2026-11-30)
+
+- [ ] `@mogging/markdown` worker threads for cold parsing: agy measured about 3x at 4 workers and a plateau on this 8-vCPU VM; our own measure for the parse stage alone was 1.8x at 2 workers, 3.5x at 4 and none at 8, and returning the whole tree from a worker costs about +20%. Recorded 2026-11-30, import parse cache plan.
+- [ ] `@mogging/markdown` the same cache in `exportStarlight`. Recorded 2026-11-30, import parse cache plan.
+- [ ] `@mogging/core` a migration `0002` with stored field hashes, if the database-side floor dominates after the Task 9 measurement of the import parse cache plan. Recorded 2026-11-30, import parse cache plan.
+- [ ] `@mogging/markdown` agy's safe cuts in the cold parse: the `structuredClone` in `rebaseTree` (`packages/markdown/src/starlight/rebase.ts`) and the double `nfcDeep` (`packages/core/src/values/normalize.ts`). Recorded 2026-11-30, import parse cache plan.
+- [ ] `@mogging/markdown` measure the cache's speed-up on realistic `.mdx` pages; it is unmeasured. Recorded 2026-11-30, import parse cache plan.
+- [ ] `@mogging/markdown` `classifyEarlier` re-parses the files that are `behind` on every run (no `classifyEarlierByDigest`). Recorded 2026-11-30, import parse cache plan.

@@ -79,6 +79,10 @@ entry is a no-op Astro integration that imports nothing; the preset is the separ
     (`values/hash.ts`);
   - `source_hashes` on target-locale rows drive staleness, which `sync/state.ts` computes on read against the
     source's published head.
+- **Starlight import cache** (`packages/markdown/src/starlight/parseCache.ts`): a cache entry is a pure function of a
+  file's bytes plus the context, it may only decide "nothing to do" (every write is rebuilt from the file's real bytes),
+  and the database is compared on every run; when the golden parse-contract test (`loadFile.test.ts`) fails, bump
+  `CACHE_FORMAT` and regenerate the golden with `UPDATE_GOLDEN=1`, never edit the golden by hand.
 - **Reads:** `resolve` sees only published heads. It applies a per-field fallback chain (field `fallback`, else
   `config.locales.chains`) in a single SQL query.
 - **Data-safety invariants:**

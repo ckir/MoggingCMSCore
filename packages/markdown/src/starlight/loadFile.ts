@@ -64,7 +64,7 @@ export function computeFile(
 export type LoadedFile = Readonly<CachedFile> & {
   /** Whether the entry passed in was valid for the file's bytes, `to` and `ext`. */
   readonly hit: boolean;
-  /** The current entry: the one passed in on a hit until `real()` replaces it, the computed one on a miss. */
+  /** The current entry: the one passed in on a hit until `real()` replaces it, the computed one on a miss; throws with `cache: false`. */
   readonly entry: CacheEntry;
   /** Whether `real()` has rebuilt a hit (a `verify` comparison does not count). */
   readonly rebuilt: boolean;
