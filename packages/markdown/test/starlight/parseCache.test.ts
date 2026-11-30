@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { boolean, defineCollection, defineConfig } from "@mogging/core";
 import { defineStarlightLayout } from "../../src/index.js";
+import * as frontMatter from "../../src/starlight/frontMatter.js";
 import {
   CACHE_FORMAT, CACHE_PATH, MAX_CACHE_BYTES, behaviourFingerprint, behaviourProbe, cacheContext, readCache, sha256Of, writeCache,
 } from "../../src/starlight/parseCache.js";
@@ -466,15 +467,121 @@ describe("behaviourFingerprint", () => {
     expect(behaviourFingerprint()).toBe(a);
   });
   test("the probe output carries the locale comparison's digest (compareHash, dropNames)", () => {
-    const runs = behaviourProbe() as Array<Record<string, unknown>>;
-    const withDigest = runs.filter((r) => typeof r["compareHash"] === "string");
-    expect(withDigest.length).toBeGreaterThan(0);
-    for (const r of withDigest) {
+    const [md, mdx] = runsOf();
+    for (const r of [md, mdx]) {
       expect(r["compareHash"]).toMatch(/^[0-9a-f]{64}$/);
       expect(Array.isArray(r["dropNames"])).toBe(true);
     }
-    expect(withDigest.some((r) => (r["dropNames"] as string[]).includes("prev"))).toBe(true);
-    expect(withDigest.some((r) => (r["dropNames"] as string[]).length === 0)).toBe(true);
+    // `prev` and `next` hold something on the Markdown page, so only `up` (`{}`, dropped) is ignored there; the MDX page
+    // holds toggles only, so all three values are ignored.
+    expect(md["dropNames"]).toEqual(["up"]);
+    expect(mdx["dropNames"]).toEqual(["next", "prev", "up"]);
+  });
+});
+
+type Node = Record<string, unknown>;
+
+/** Every node of a rich-text tree (depth first), however deep it nests. */
+function walk(n: unknown, out: Node[] = []): Node[] {
+  if (Array.isArray(n)) for (const c of n) walk(c, out);
+  else if (typeof n === "object" && n !== null) {
+    out.push(n as Node);
+    for (const c of Object.values(n)) walk(c, out);
+  }
+  return out;
+}
+
+/** The probe's two runs, the Markdown page first and the MDX page second. */
+function runsOf(): Array<Record<string, unknown>> {
+  const runs = behaviourProbe() as Array<Record<string, unknown>>;
+  expect(runs.length).toBe(2);
+  for (const r of runs) expect(r["error"]).toBeUndefined();
+  return runs;
+}
+
+const bodyNodes = (run: Record<string, unknown>): Node[] => walk((run["localized"] as Record<string, unknown>)["body"]);
+
+describe("the probe still exercises every item of spec 6.3", () => {
+  test("a Markdown page and an MDX page, both through the real pipeline", () => {
+    const [md, mdx] = runsOf();
+    expect((((md!["localized"] as Node)["body"]) as Node)["mode"]).toBe("md");
+    expect((((mdx!["localized"] as Node)["body"]) as Node)["mode"]).toBe("mdx");
+  });
+
+  test("front matter: a YAML merge key and nested keys", () => {
+    const [md] = runsOf();
+    const extra = (md!["shared"] as Node)["extra"] as Node;
+    const nested = { key: "value", list: [1, "two", { three: 3 }] };
+    expect(extra["base"]).toEqual({ alpha: 1, nested });
+    expect(extra["merged"]).toEqual({ alpha: 1, nested, beta: 2 });
+    expect(extra["sidebar"]).toEqual({ order: 3 });
+  });
+
+  test("Markdown body: table, task list, strikethrough, autolink, labelled and attributed directive, image, link", () => {
+    const [md] = runsOf();
+    const nodes = bodyNodes(md!);
+    expect(nodes.some((n) => n["type"] === "table" && (n["align"] as unknown[]).length === 2)).toBe(true);
+    const checked = nodes.filter((n) => n["type"] === "listItem").map((n) => n["checked"]);
+    expect(checked).toContain(true);
+    expect(checked).toContain(false);
+    expect(nodes.some((n) => n["type"] === "text" && (n["marks"] as string[]).includes("delete"))).toBe(true);
+    const links = nodes.filter((n) => n["type"] === "link");
+    const auto = links.find((n) => n["url"] === "https://example.com/auto");
+    expect(((auto?.["children"] as Node[] | undefined) ?? []).map((c) => c["value"])).toEqual(["https://example.com/auto"]);
+    expect(links.some((n) => n["url"] === "./other.md#frag")).toBe(true);
+    const dir = nodes.find((n) => n["type"] === "container");
+    expect(dir?.["name"]).toBe("note");
+    expect(dir?.["attributes"]).toEqual({ id: "anchor", class: "cls", key: "value" });
+    expect(dir?.["label"]).not.toBeNull();
+    expect(nodes.some((n) => n["type"] === "image")).toBe(true);
+  });
+
+  test("MDX body: an import, a JSX element, an expression", () => {
+    const [, mdx] = runsOf();
+    const nodes = bodyNodes(mdx!);
+    expect(nodes.some((n) => n["node"] === "mdxjsEsm" && String(n["source"]).startsWith("import "))).toBe(true);
+    expect(nodes.some((n) => n["node"] === "mdxJsxTextElement" || n["node"] === "mdxJsxFlowElement")).toBe(true);
+    expect(nodes.some((n) => n["node"] === "mdxTextExpression" || n["node"] === "mdxFlowExpression")).toBe(true);
+  });
+
+  test("a cross-folder rebase: the image, the MDX import specifier and the fileRefs value all move", () => {
+    const [md, mdx] = runsOf();
+    const image = bodyNodes(md!).find((n) => n["type"] === "image");
+    expect(image?.["url"]).toBe("../de/guide/img/pic.png");
+    const esm = bodyNodes(mdx!).find((n) => n["node"] === "mdxjsEsm");
+    expect(esm?.["source"]).toBe('import Card from "../de/guide/Card.astro";');
+    for (const r of [md!, mdx!]) {
+      const hero = (r["localized"] as Node)["hero"] as { image: { file: string } };
+      expect(hero.image.file).toBe("../de/guide/hero.png");
+    }
+  });
+
+  test("a union entry: a string, a mapping, `{}`, a boolean toggle and an absent entry", () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const real = frontMatter.splitPage;
+    vi.spyOn(frontMatter, "splitPage").mockImplementation((layout, col, file, mode) => {
+      seen.push(file.data as Record<string, unknown>);
+      return real(layout, col, file, mode);
+    });
+    const [md, mdx] = runsOf();
+    // The pipeline inputs (what the probe feeds `splitPage`): the `{}` is not observable in the output, because the
+    // splitter drops it, so it is checked here.
+    expect(seen.length).toBe(2);
+    expect(seen[0]!["prev"]).toBe("Back");
+    expect(seen[0]!["next"]).toEqual({ label: "Next", link: "/next/" });
+    expect(seen[0]!["up"]).toEqual({});
+    expect(seen[1]!["prev"]).toBe(true);
+    expect(seen[1]!["next"]).toBe(false);
+    expect(Object.hasOwn(seen[1]!, "up")).toBe(false);
+    // The pipeline outputs.
+    const mdLocal = md!["localized"] as Node;
+    expect(mdLocal["prev"]).toEqual({ label: "Back" });
+    expect(mdLocal["next"]).toEqual({ label: "Next", link: "/next/" });
+    expect(Object.hasOwn(mdLocal, "up")).toBe(false);
+    const mdxShared = mdx!["shared"] as Node;
+    expect(mdxShared["prevToggle"]).toBe(true);
+    expect(mdxShared["nextToggle"]).toBe(false);
+    for (const k of ["prev", "next", "up"]) expect(Object.hasOwn(mdx!["localized"] as Node, k)).toBe(false);
   });
 });
 

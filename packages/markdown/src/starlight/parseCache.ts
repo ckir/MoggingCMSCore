@@ -82,6 +82,10 @@ function probeCollection(): Collection {
     draft: boolean(),
     prevToggle: boolean(),
     prev: object({ label: text(), link: text({ translate: false }) }, { localized: true }),
+    nextToggle: boolean(),
+    next: object({ label: text(), link: text({ translate: false }) }, { localized: true }),
+    upToggle: boolean(),
+    up: object({ label: text(), link: text({ translate: false }) }, { localized: true }),
     hero: object({
       title: text(),
       image: object({ alt: text(), file: text({ translate: false }) }),
@@ -91,12 +95,19 @@ function probeCollection(): Collection {
   });
 }
 
-/** The probe's layout: a `fileRefs` entry (`hero.image.file`) and a union entry (`prev`). */
+/**
+ * The probe's layout: a `fileRefs` entry (`hero.image.file`) and three union entries (`prev`, `next`, `up`), so one page
+ * can hold several union cases at once.
+ */
 function probeLayout(col: Collection): StarlightLayout {
   const config = defineConfig({ collections: [col], locales: { source: "en", chains: { de: ["en"] } } });
   return defineStarlightLayout({
     collection: "probe", passthrough: "extra",
-    paths: [{ path: "prev", union: { toggle: "prevToggle", value: "prev", stringAs: "label" } }],
+    paths: [
+      { path: "prev", union: { toggle: "prevToggle", value: "prev", stringAs: "label" } },
+      { path: "next", union: { toggle: "nextToggle", value: "next", stringAs: "label" } },
+      { path: "up", union: { toggle: "upToggle", value: "up", stringAs: "label" } },
+    ],
     fileRefs: ["hero.image.file"],
   }, config);
 }
@@ -159,13 +170,13 @@ const PROBE_MDX_BODY = [
   "",
 ].join("\n");
 
-/** The union probe's front-matter tails: present as a string, present as a mapping, absent, and `{}`. */
-const PROBE_UNIONS: readonly string[] = [
-  "prev: Back",
-  "prev:\n  label: Back\n  link: /back/",
-  "prevOther: nothing",
-  "prev: {}",
-];
+/**
+ * The union cases, one per union entry and page: the Markdown page holds `prev` as a string, `next` as a mapping and
+ * `up` as `{}` (which the splitter drops); the MDX page holds `prev` and `next` as booleans (the toggle) and leaves `up`
+ * absent.
+ */
+const PROBE_MD_UNIONS = ["prev: Back", "next:\n  label: Next\n  link: /next/", "up: {}"].join("\n");
+const PROBE_MDX_UNIONS = ["prev: true", "next: false"].join("\n");
 
 /** One probe run: what `readStarlightFile`, `splitPage`, `canonical` and `localizedDigest` produce, or the error text they raise. */
 function probeRun(
@@ -201,26 +212,16 @@ let fingerprint: string | null = null;
 export function behaviourProbe(): unknown[] {
   const col = probeCollection();
   const layout = probeLayout(col);
-  const own = "src/content/docs/guide/page.md";
-  const ownMdx = "src/content/docs/guide/page.mdx";
-  const foreign = "src/content/docs/de/guide/page.md";
-  const foreignMdx = "src/content/docs/de/guide/page.mdx";
-  const md = `${PROBE_FRONT}\n---\n${PROBE_MD_BODY}`;
-  const mdx = `${PROBE_FRONT}\n---\n${PROBE_MDX_BODY}`;
-  const runs: unknown[] = [
-    probeRun(layout, col, md, "md", own, own),
-    probeRun(layout, col, mdx, "mdx", ownMdx, ownMdx),
-    probeRun(layout, col, md, "md", foreign, own),
-    probeRun(layout, col, mdx, "mdx", foreignMdx, ownMdx),
-    markdownToTree(PROBE_MD_BODY, { mode: "md" }),
-    markdownToTree(PROBE_MDX_BODY, { mode: "mdx" }),
+  // Both pages are cross-folder (`path` is a locale file, `to` its English page), so each run rebases a body
+  // reference, an MDX import specifier (`rebaseEsm`, MDX only) and the `fileRefs` value; a same-folder run takes the
+  // same code with a null move. The body is parsed once per run, inside `splitPage` (a direct `markdownToTree` call
+  // would repeat it).
+  const md = `${PROBE_FRONT}\n${PROBE_MD_UNIONS}\n---\n${PROBE_MD_BODY}`;
+  const mdx = `${PROBE_FRONT}\n${PROBE_MDX_UNIONS}\n---\n${PROBE_MDX_BODY}`;
+  return [
+    probeRun(layout, col, md, "md", "src/content/docs/de/guide/page.md", "src/content/docs/guide/page.md"),
+    probeRun(layout, col, mdx, "mdx", "src/content/docs/de/guide/page.mdx", "src/content/docs/guide/page.mdx"),
   ];
-  for (const tail of PROBE_UNIONS) {
-    runs.push(probeRun(layout, col, `---\ntitle: Union\n${tail}\n---\nBody.\n`, "md", own, own));
-  }
-  runs.push(probeRun(layout, col, "---\ntitle: Union\nprevToggle: false\n---\n", "md", own, own));
-  runs.push(probeRun(layout, col, "---\ntitle: Union\nprevToggle: true\n---\n", "md", own, own));
-  return runs;
 }
 
 /**
