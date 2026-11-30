@@ -732,6 +732,9 @@ describe("the Starlight import cache (locale files)", () => {
     test(`(e) a hit that must write stores the cache-off data${label}`, async () => {
       const on = await twin(async (arm) => {
         seed(arm.root);
+        // English turns prev off: a planner that read a forged (or stale) unionPresent after the rebuild would report
+        // `prev` for de/a, which holds no prev.
+        put(arm.root, "a.md", page("A", "English a", "prev: false\n"));
         await arm.run();
         put(arm.root, "de/a.md", page("a-de-2", "Deutsch a zwei"));
         await arm.run();
@@ -782,5 +785,150 @@ describe("the Starlight import cache (locale files)", () => {
       if (arm.cache) expect(stamp(arm.root).bytes, "the healed entry is written back").toBe(pristine);
     });
     expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 1, 0), counts(9, 0, 1)]);
+  });
+});
+
+/** The real rebuild rules of the locale phase (spec 6.4), each pinned by a case that fails without it. */
+describe("the Starlight import cache (locale files): the rebuild rules", () => {
+  test("a forged compareHash on a warm pending file (no publish) is rebuilt, classified again and writes nothing", async () => {
+    let pristine: string | null = null;
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      await arm.run();
+      put(arm.root, "de/a.md", page("a-de-2", "Deutsch a zwei"));
+      await arm.run();
+      await arm.run();
+      if (arm.cache) {
+        pristine = stamp(arm.root).bytes;
+        // The digest now matches no head; the real file still equals the pending draft.
+        forge(arm.root, "de/a.md", "compareHash", FORGED["compareHash"]);
+      }
+      const before = await dumpEndState(arm.sql);
+      const r = await arm.run();
+      expect(outcomes(r)["de/a.md"]).toBe("unchanged");
+      expect(warningsOf(r, "de/a.md")).toEqual([]);
+      expect(await dumpEndState(arm.sql), "nothing is written").toEqual(before);
+      if (arm.cache) expect(stamp(arm.root).bytes, "the healed entry is written back").toBe(pristine);
+    });
+    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 1, 0), counts(9, 0, 0), counts(9, 0, 1)]);
+  });
+
+  test("a forged compareHash on a warm published file is rebuilt, classified again and is not reported behind", async () => {
+    let pristine: string | null = null;
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      await arm.run();
+      if (arm.cache) {
+        pristine = stamp(arm.root).bytes;
+        forge(arm.root, "de/b.md", "compareHash", FORGED["compareHash"]);
+      }
+      const before = await dumpEndState(arm.sql);
+      const r = await arm.run();
+      expect(new Set(Object.values(outcomes(r)))).toEqual(new Set(["unchanged"]));
+      expect(r.starlight!.behind).toEqual([]);
+      expect(await dumpEndState(arm.sql), "nothing is written").toEqual(before);
+      if (arm.cache) expect(stamp(arm.root).bytes, "the healed entry is written back").toBe(pristine);
+    });
+    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(9, 0, 1)]);
+  });
+
+  test("a forged shared (draft: false) on a pending draft: true file with publish does not publish it", async () => {
+    let pristine: string | null = null;
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      put(arm.root, "de/a.md", page("a-de", "Deutsch a", "draft: true\n"));
+      // Day one: the file says draft: true while English does not, so it is saved and not published (a pending
+      // DRAFT_HUMAN draft).
+      await arm.run();
+      if (arm.cache) {
+        pristine = stamp(arm.root).bytes;
+        forge(arm.root, "de/a.md", "shared", { draft: false });
+      }
+      const r = await arm.run({}, true);
+      expect(outcomes(r)["de/a.md"]).toBe("unchanged");
+      expect(r.files.find((x) => x.file === `${D}/de/a.md`)!.published).toBe(false);
+      expect(warningsOf(r, "de/a.md")).toEqual([
+        "draft: the file says draft: true while the English page does not; its translation is kept as an unpublished draft and is not published while the flag stays",
+      ]);
+      const de = (await docOf(arm.ctx, "a")).locales["de"]!;
+      expect(de.published).toBeNull();
+      expect(de.draft).toMatchObject({ state: "DRAFT_HUMAN" });
+      if (arm.cache) expect(stamp(arm.root).bytes, "the healed entry is written back").toBe(pristine);
+    });
+    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(9, 0, 1)]);
+  });
+
+  test("a locale file with a front-matter error keeps its error, has no entry and counts in neither hits nor misses", async () => {
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      // de/b.md finds the live document `b`, so it is read (an orphan would be skipped before the read).
+      put(arm.root, "de/b.md", "---\ntitle: [\n---\n");
+      const first = await arm.run();
+      expect(outcomes(first)["de/b.md"]).toBe("error");
+      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual(ALL.filter((p) => p !== `${D}/de/b.md`));
+      const before = arm.cache ? stamp(arm.root) : null;
+      const second = await arm.run();
+      expect(second.errors).toEqual(first.errors);
+      expect(outcomes(second)["de/b.md"]).toBe("error");
+      if (before !== null) expect(stamp(arm.root), "nothing changed: not rewritten").toEqual(before);
+    });
+    expect(on.map(cacheOf)).toEqual([counts(0, 8, 0), counts(8, 0, 0)]);
+  });
+
+  describe("a locale-file rebuild failure stops the import (spec 6.5)", () => {
+    const BROKEN = "---\ntitle: [\n---\n";
+    const rowCounts = async (sql: Sql): Promise<string> => {
+      const [r] = await sql`select (select count(*)::int from documents) as d, (select count(*)::int from document_shared) as s,
+        (select count(*)::int from document_localized) as l`;
+      return `${r!["d"]}/${r!["s"]}/${r!["l"]}`;
+    };
+    /**
+     * Writes the broken `text` to the docs-relative locale file `rel` and plants an entry valid for its bytes (`sha256`,
+     * `to` the English page `to`, `ext`) whose values are de/a.md's with a forged `compareHash` that matches no head,
+     * so the planner must rebuild it.
+     */
+    function plant(root: string, rel: string, to: string, text: string): void {
+      put(root, rel, text);
+      const doc = readDoc(root);
+      const de = doc.entries[`${D}/de/a.md`]!;
+      const sha256 = createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+      doc.entries[`${D}/${rel}`] = {
+        sha256, to: `${D}/${to}`, ext: ".md", file: { ...de.file, compareHash: FORGED["compareHash"] },
+      } as unknown as CacheDoc["entries"][string];
+      fs.writeFileSync(cacheFile(root), `${JSON.stringify(doc)}\n`);
+    }
+
+    for (const [where, rel, to, extra] of [
+      ["an existing document whose digest matches no head", "de/a.md", "a.md", null],
+      ["a page this run creates (no document record)", "de/n.md", "n.md", "n.md"],
+    ] as const) {
+      test(where, async () => {
+        await withTestDb(async (sql) => {
+          await migrate(sql);
+          const ctx = ctxFor(sql);
+          const root = project({});
+          seed(root);
+          await importFolder(ctx, { dir: root, starlight: { layout, cache: true } });
+          if (extra !== null) put(root, extra, page("N", "English n"));
+          plant(root, rel, to, BROKEN);
+          const before = stamp(root);
+          const rows = await rowCounts(sql);
+          const state = await dumpEndState(sql);
+          const failed = await importFolder(ctx, { dir: root, starlight: { layout, cache: true } }).then(
+            () => null, (e: unknown) => e,
+          );
+          expect(failed).toBeInstanceOf(Error);
+          const message = (failed as Error).message;
+          expect(message.startsWith(`import cache rebuild failed for ${D}/${rel} (`), message).toBe(true);
+          expect(message.endsWith("); re-run with --no-cache"), message).toBe(true);
+          expect(await rowCounts(sql)).toBe(rows);
+          expect(await dumpEndState(sql)).toEqual(state);
+          expect(stamp(root), "the cache file is not written").toEqual(before);
+          // Without the cache the same file is an ordinary per-file error.
+          const off = await importFolder(ctx, { dir: root, starlight: { layout } });
+          expect(off.files.find((f) => f.file === `${D}/${rel}`)).toMatchObject({ outcome: "error" });
+        });
+      });
+    }
   });
 });
