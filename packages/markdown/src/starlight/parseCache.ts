@@ -285,10 +285,11 @@ const shown = (s: string): string => {
 
 const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
 
-const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string");
-
 /** `String.prototype.isWellFormed` (Node >= 22; the compile target's library predates it): no lone UTF-16 surrogate. */
 const wellFormed = (s: string): boolean => (s as string & { isWellFormed(): boolean }).isWellFormed();
+
+/** An array of well-formed strings: a lone surrogate would make `hashValue` throw later. */
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string" && wellFormed(s));
 
 /**
  * What is wrong with a cached `shared` value, or `null`: an own `__proto__` key at any depth (arrays included), or a
@@ -318,9 +319,11 @@ function sharedProblem(v: unknown): string | null {
 function validEntry(key: string, raw: unknown): CacheEntry {
   const where = `entry ${shown(key)}`;
   if (key === "") throw new Invalid(`${where}: empty path`);
+  if (!wellFormed(key)) throw new Invalid(`${where}: path with a lone surrogate`);
   if (!isRec(raw)) throw new Invalid(`${where}: not an object`);
   if (typeof raw["sha256"] !== "string" || !HEX64.test(raw["sha256"])) throw new Invalid(`${where}: bad sha256`);
   if (typeof raw["to"] !== "string" || raw["to"] === "") throw new Invalid(`${where}: bad to`);
+  if (!wellFormed(raw["to"])) throw new Invalid(`${where}: to with a lone surrogate`);
   const ext = raw["ext"];
   if (ext !== ".md" && ext !== ".mdx") throw new Invalid(`${where}: bad ext`);
   const f = raw["file"];
@@ -332,6 +335,7 @@ function validEntry(key: string, raw: unknown): CacheEntry {
   if (problem !== null) throw new Invalid(`${where}: shared holds ${problem}`);
   const title = f["title"];
   if (title !== null && typeof title !== "string") throw new Invalid(`${where}: bad title`);
+  if (typeof title === "string" && !wellFormed(title)) throw new Invalid(`${where}: title with a lone surrogate`);
   if (typeof f["draft"] !== "boolean") throw new Invalid(`${where}: bad draft`);
   if (!isStrings(f["warnings"])) throw new Invalid(`${where}: bad warnings`);
   if (typeof f["localizedHash"] !== "string" || !HEX64.test(f["localizedHash"])) throw new Invalid(`${where}: bad localizedHash`);

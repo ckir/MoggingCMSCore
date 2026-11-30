@@ -244,6 +244,50 @@ describe("readCache validation: the whole cache is discarded with a note", () =>
     expect(got.entries.size).toBe(1);
     expect(got.entries.get("src/content/docs/a.md")?.file.shared).toEqual({ a: "😀", "é": "é", b: ["日本語", "😀"] });
   });
+  test("a lone surrogate in the path, to, title, warnings, dropNames or unionPresent discards the cache", () => {
+    const bad = "x\ud800y"; // JSON.stringify writes it as the escape "x\ud800y"
+    const file = (d: ReturnType<typeof validDoc>): Record<string, unknown> =>
+      (d.entries["src/content/docs/a.md"] as { file: Record<string, unknown> }).file;
+    const cases: Array<[string, (d: ReturnType<typeof validDoc>) => void]> = [
+      ["to", (d) => { (d.entries["src/content/docs/a.md"] as Record<string, unknown>)["to"] = bad; }],
+      ["title", (d) => { file(d)["title"] = bad; }],
+      ["warnings", (d) => { file(d)["warnings"] = ["ok", bad]; }],
+      ["dropNames", (d) => { file(d)["dropNames"] = [bad]; }],
+      ["unionPresent", (d) => { file(d)["unionPresent"] = [bad]; }],
+      ["path", (d) => {
+        d.entries[`src/content/docs/${bad}.md`] = d.entries["src/content/docs/a.md"]!;
+        delete d.entries["src/content/docs/a.md"];
+      }],
+    ];
+    for (const [name, mutate] of cases) {
+      const d = validDoc();
+      mutate(d);
+      const text = JSON.stringify(d);
+      expect(text, name).toContain("\\ud800");
+      expectDiscarded(root(), text);
+    }
+  });
+  test("well-formed non-ASCII in the path, to, title, warnings, dropNames and unionPresent is accepted", () => {
+    const r = root();
+    const d = validDoc();
+    const e = d.entries["src/content/docs/a.md"] as { to: string; file: Record<string, unknown> };
+    e.to = "src/content/docs/日本語-😀.md";
+    e.file["title"] = "Café 😀";
+    e.file["warnings"] = ["é 😀"];
+    e.file["dropNames"] = ["日本語"];
+    e.file["unionPresent"] = ["😀"];
+    delete d.entries["src/content/docs/a.md"];
+    d.entries["src/content/docs/é-😀.md"] = e;
+    putRaw(r, JSON.stringify(d));
+    const got = readCache(r, CTX);
+    expect(got.note).toBeNull();
+    const got1 = got.entries.get("src/content/docs/é-😀.md");
+    expect(got1?.to).toBe("src/content/docs/日本語-😀.md");
+    expect(got1?.file.title).toBe("Café 😀");
+    expect(got1?.file.warnings).toEqual(["é 😀"]);
+    expect(got1?.file.dropNames).toEqual(["日本語"]);
+    expect(got1?.file.unionPresent).toEqual(["😀"]);
+  });
   test("ext .txt, a missing ext, an empty to", () => {
     for (const [k, v] of [["ext", ".txt"], ["ext", undefined], ["to", ""], ["to", 3]] as const) {
       const d = validDoc();
