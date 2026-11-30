@@ -558,7 +558,7 @@ describe("loadFile: the cache-off mode (cache: false)", () => {
     expect(counter.calls()).toBe(1);
   });
 
-  test.each(offCases.map((c) => [c.name, c] as const))("%s: no SHA-256, no clone and one canonical hash (the digest)", (_n, c) => {
+  test.each(offCases.map((c) => [c.name, c] as const))("%s: no SHA-256, no clone, no hash at load, and one canonical hash on the first read of the digest", (_n, c) => {
     const disk = onDisk(c.path, c.text);
     const base = computeHashes(c);
     const clone = vi.spyOn(globalThis, "structuredClone");
@@ -572,7 +572,17 @@ describe("loadFile: the cache-off mode (cache: false)", () => {
       const off = load(c, { disk, cache: false });
       expect(work.sha256, "no SHA-256 with the cache off").toBe(0);
       expect(clone.mock.calls.length, "no clone beyond the pipeline's own with the cache off").toBe(pipelineClones);
-      expect(work.hash - h0, "the pipeline's own hashes plus the digest's one").toBe(base + 1);
+      expect(work.hash - h0, "the pipeline's own hashes and nothing else: the digest is lazy").toBe(base);
+      // The plain fields hash nothing.
+      void off.shared; void off.title; void off.draft; void off.warnings; void off.unionPresent;
+      void off.hit; void off.rebuilt; void off.healed; void off.real(); void off.localized;
+      expect(work.hash - h0, "reading the plain fields hashes nothing").toBe(base);
+      // The digest's one hash comes on the first read of `compareHash` or `dropNames`, and is memoized across both.
+      const first = off.compareHash;
+      expect(work.hash - h0, "the first read of compareHash is the digest's own hashing").toBe(base + 1);
+      expect(off.compareHash).toBe(first);
+      void off.dropNames;
+      expect(work.hash - h0, "the digest is memoized across two reads and across dropNames").toBe(base + 1);
       // localizedHash is computed on its first read only, once.
       const h1 = work.hash;
       expect(off.localizedHash).toBe(hashValue(off.localized));

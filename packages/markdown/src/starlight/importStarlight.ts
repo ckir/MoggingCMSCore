@@ -705,7 +705,10 @@ async function planLocales(
   for (const c of cands) {
     const pair = c.record?.locales[c.file.locale];
     const heads = { published: pair?.published?.data ?? null, draft: pair?.draft?.data ?? null };
-    let first = classifyHeadsByDigest(col, { compareHash: c.loaded.compareHash, dropNames: c.loaded.dropNames }, heads);
+    // The digest is read through getters: `classifyHeadsByDigest` touches it only against a head, so a file with no
+    // head (every locale file of a first import) is never hashed with the cache off.
+    const digest = { get compareHash() { return c.loaded.compareHash; }, get dropNames() { return c.loaded.dropNames; } };
+    let first = classifyHeadsByDigest(col, digest, heads);
     // `record === null` is implied by the digest rule (no heads, so the digest is `null`); it is kept as the spec states it.
     const needsContent = c.record === null || first === null
       || (first === "pending" && input.publish === true && pair?.draft?.state === "DRAFT_HUMAN");

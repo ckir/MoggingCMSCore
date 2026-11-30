@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { ValidationError, hashValue } from "@mogging/core";
 import type { Collection } from "@mogging/core";
 import { localizedDigest } from "./classify.js";
+import type { LocalizedDigest } from "./classify.js";
 import { readStarlightFile, splitPage } from "./frontMatter.js";
 import { canonical } from "./importStarlight.js";
 import type { StarlightLayout } from "./layout.js";
@@ -164,24 +165,27 @@ function loadedHit(
 }
 
 /**
- * The cache-off form of a loaded file: the pipeline's values with the comparison digest computed once, as the import
- * computed them before the cache existed. Nothing is hashed with SHA-256, cloned or summarized: `unionPresent` is a
- * loop over the layout's union entries, `localizedHash` is computed on its first read (no import code reads it with
- * the cache off) from the localized values as they are then, and `entry` throws (there is no entry to persist).
+ * The cache-off form of a loaded file: the pipeline's values, as the import computed them before the cache existed.
+ * Nothing is hashed with SHA-256, cloned or summarized, and nothing is hashed eagerly: `unionPresent` is a loop over
+ * the layout's union entries; `compareHash` and `dropNames` come from one `localizedDigest` call made on the first
+ * read of either (memoized), and `localizedHash` is computed on its first read (no import code reads it with the
+ * cache off), both from the localized values as they are then. A locale file whose pair has no head is never
+ * compared, so its digest is never computed. `entry` throws (there is no entry to persist).
  */
 function loadedOff(layout: StarlightLayout, col: Collection, path: string, c: ComputedFile): LoadedFile {
-  const digest = localizedDigest(layout, col, c.localized);
   const unionPresent: string[] = [];
   for (const e of layout.entries) if (e.kind === "union" && present(c.localized[e.value])) unionPresent.push(e.value);
   let localizedHash: string | null = null;
+  let digest: LocalizedDigest | null = null;
+  const digestOf = (): LocalizedDigest => (digest ??= localizedDigest(layout, col, c.localized));
   return {
     get shared() { return c.shared; },
     get title() { return c.title; },
     get draft() { return c.draft; },
     get warnings() { return c.warnings; },
     get localizedHash() { return (localizedHash ??= hashValue(c.localized)); },
-    get compareHash() { return digest.compareHash; },
-    get dropNames() { return digest.dropNames; },
+    get compareHash() { return digestOf().compareHash; },
+    get dropNames() { return digestOf().dropNames; },
     get unionPresent() { return unionPresent; },
     get hit() { return false; },
     get entry(): CacheEntry { throw new Error(`loadFile: ${path} was loaded with the cache off and has no cache entry`); },
