@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -325,6 +326,8 @@ describe("the Starlight import cache (source pages)", () => {
       fs.rmSync(path.join(arm.root, D, "c.md"));
       const r = await arm.run({ prune: true });
       expect(r.starlight!.pruned).toEqual(["c"]);
+      // The set of paths shrank: the cache is rewritten with this run's files only.
+      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual([`${D}/a.md`, `${D}/b.md`]);
     });
     expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 2, misses: 0, rebuilt: 0, note: null });
   });
@@ -429,7 +432,64 @@ describe("the Starlight import cache (source pages)", () => {
         message: `import cache verify failed for ${D}/a.md: the cached localizedHash differs from the file`,
       }]);
       expect(cacheOf(r)).toEqual({ enabled: true, hits: 2, misses: 0, rebuilt: 0, note: null });
+      // The file that errored has no entry: the cache is rewritten without it.
+      expect(Object.keys(readDoc(root).entries)).toEqual([`${D}/b.md`, `${D}/c.md`]);
     });
+  });
+
+  describe("a rebuild failure stops the import (spec 6.5)", () => {
+    const BROKEN = "---\ntitle: [\n---\n";
+    const rowCounts = async (sql: Sql): Promise<string> => {
+      const [r] = await sql`select (select count(*)::int from documents) as d, (select count(*)::int from document_shared) as s,
+        (select count(*)::int from document_localized) as l`;
+      return `${r!["d"]}/${r!["s"]}/${r!["l"]}`;
+    };
+    /**
+     * Writes `text` to the docs-relative `rel` and plants a cache entry valid for its bytes (`sha256`, `to`, `ext`)
+     * whose cached values are those of `a.md` with `localizedHash` forged, so the planner must rebuild it.
+     */
+    function plant(root: string, rel: string, text: string): void {
+      put(root, rel, text);
+      const doc = readDoc(root);
+      const a = doc.entries[`${D}/a.md`]!;
+      const sha256 = createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+      doc.entries[`${D}/${rel}`] = {
+        sha256, to: `${D}/${rel}`, ext: ".md", file: { ...a.file, localizedHash: FORGED["localizedHash"] },
+      } as unknown as CacheDoc["entries"][string];
+      fs.writeFileSync(cacheFile(root), `${JSON.stringify(doc)}\n`);
+    }
+
+    for (const [where, rel] of [["a new page (rebuilt before its title and draft are read)", "n.md"],
+      ["an existing page whose cached values show a change", "a.md"]] as const) {
+      test(where, async () => {
+        await withTestDb(async (sql) => {
+          await migrate(sql);
+          const ctx = ctxFor(sql);
+          const root = project({});
+          seed(root);
+          await importFolder(ctx, { dir: root, starlight: { layout, cache: true } });
+          plant(root, rel, BROKEN);
+          const before = stamp(root);
+          const rows = await rowCounts(sql);
+          const state = await dumpEndState(sql);
+          // The broken file is a cache hit (its bytes match), so only the rebuild runs the pipeline and fails.
+          const failed = await importFolder(ctx, { dir: root, starlight: { layout, cache: true } }).then(
+            () => null, (e: unknown) => e,
+          );
+          expect(failed).toBeInstanceOf(Error);
+          // The pipeline's own message (a YAML error) may span lines, so the frame is checked at both ends.
+          const message = (failed as Error).message;
+          expect(message.startsWith(`import cache rebuild failed for ${D}/${rel} (`), message).toBe(true);
+          expect(message.endsWith("); re-run with --no-cache"), message).toBe(true);
+          expect(await rowCounts(sql)).toBe(rows);
+          expect(await dumpEndState(sql)).toEqual(state);
+          expect(stamp(root), "the cache file is not written").toEqual(before);
+          // Without the cache the same file is an ordinary per-file error.
+          const off = await importFolder(ctx, { dir: root, starlight: { layout } });
+          expect(off.files.find((f) => f.file === `${D}/${rel}`)).toMatchObject({ outcome: "error" });
+        });
+      });
+    }
   });
 
   describe("a new document from a warm hit stores exactly the cache-off data", () => {
