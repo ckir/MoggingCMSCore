@@ -267,7 +267,7 @@ async function planSource(ctx: Ctx, input: ImportInput & { starlight: StarlightI
       if (cache.enabled) {
         const loaded = loadFile({
           layout, col, path: f.path, abs, to: f.path, ext: f.ext, buf: fs.readFileSync(abs),
-          entry: cache.entries.get(f.path), verify: cache.verify,
+          entry: cache.entries.get(f.path), verify: cache.verify, cache: true,
         });
         cache.loaded.set(f.path, loaded);
         readable.push({ file: f, values: loaded, loaded });
@@ -647,7 +647,7 @@ async function planLocales(
   const cands: Cand[] = [];
   // The warnings of the read loop, in file order: a file's split warnings are taken from `loaded` once its decision
   // is taken (after the classification loop), so a rebuilt file reports its real ones.
-  const early: Array<{ file: string; message: string } | Cand> = [];
+  const early: Array<{ kind: "message"; message: FileMessage } | { kind: "split"; cand: Cand }> = [];
   for (const f of files) {
     if (f.error !== null) { plan.errors.set(f.path, f.error); setOutcome(f.path, "error", null); continue; }
     // (1) the document: a page of this run (new pages included), else a live document holding the slug.
@@ -662,7 +662,7 @@ async function planLocales(
       if (found !== undefined && !pruned.has(found.id)) { record = found; live = true; }
     }
     if (!live) {
-      early.push({ file: f.path, message: `no live document for the slug "${f.slug}"; the file is not imported` });
+      early.push({ kind: "message", message: { file: f.path, message: `no live document for the slug "${f.slug}"; the file is not imported` } });
       setOutcome(f.path, "skipped", null);
       continue;
     }
@@ -673,11 +673,12 @@ async function planLocales(
       const loaded = loadFile({
         layout, col, path: f.path, abs, to: english, ext: f.ext, buf: fs.readFileSync(abs),
         entry: plan.cache.enabled ? plan.cache.entries.get(f.path) : undefined, verify: plan.cache.verify,
+        cache: plan.cache.enabled,
       });
       if (plan.cache.enabled) plan.cache.loaded.set(f.path, loaded);
       const c = cand(f, page, record, loaded);
       cands.push(c);
-      early.push(c);
+      early.push({ kind: "split", cand: c });
     } catch (e) {
       plan.errors.set(f.path, msg(e));
       setOutcome(f.path, "error", record?.id ?? null);
@@ -704,9 +705,12 @@ async function planLocales(
     const pair = c.record?.locales[c.file.locale];
     const heads = { published: pair?.published?.data ?? null, draft: pair?.draft?.data ?? null };
     let first = classifyHeadsByDigest(col, { compareHash: c.loaded.compareHash, dropNames: c.loaded.dropNames }, heads);
+    // `record === null` is implied by the digest rule (no heads, so the digest is `null`); it is kept as the spec states it.
     const needsContent = c.record === null || first === null
       || (first === "pending" && input.publish === true && pair?.draft?.state === "DRAFT_HUMAN");
-    if (needsContent) {
+    // Only a hit is rebuilt and classified again: a miss's digest already comes from its real values, and
+    // `classifyHeads` is `classifyHeadsByDigest` over that same digest.
+    if (needsContent && c.loaded.hit) {
       c.loaded.real();
       first = classifyHeads(layout, col, c.localized, heads);
     }
@@ -728,8 +732,8 @@ async function planLocales(
   // The read loop's warnings, in file order, now that every rebuild is done. Nothing pushed a warning since the read
   // loop, so the raw order is the one of a run without the cache.
   for (const w of early) {
-    if ("loaded" in w) for (const m of w.loaded.warnings) plan.warnings.push({ file: w.file.path, message: m });
-    else plan.warnings.push(w);
+    if (w.kind === "split") for (const m of w.cand.loaded.warnings) plan.warnings.push({ file: w.cand.file.path, message: m });
+    else plan.warnings.push(w.message);
   }
 
   const items: LocaleItem[] = [];

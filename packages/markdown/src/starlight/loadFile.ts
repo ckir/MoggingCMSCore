@@ -164,10 +164,43 @@ function loadedHit(
 }
 
 /**
+ * The cache-off form of a loaded file: the pipeline's values with the comparison digest computed once, as the import
+ * computed them before the cache existed. Nothing is hashed with SHA-256, cloned or summarized: `unionPresent` is a
+ * loop over the layout's union entries, `localizedHash` is computed on its first read (no import code reads it with
+ * the cache off) from the localized values as they are then, and `entry` throws (there is no entry to persist).
+ */
+function loadedOff(layout: StarlightLayout, col: Collection, path: string, c: ComputedFile): LoadedFile {
+  const digest = localizedDigest(layout, col, c.localized);
+  const unionPresent: string[] = [];
+  for (const e of layout.entries) if (e.kind === "union" && present(c.localized[e.value])) unionPresent.push(e.value);
+  let localizedHash: string | null = null;
+  return {
+    get shared() { return c.shared; },
+    get title() { return c.title; },
+    get draft() { return c.draft; },
+    get warnings() { return c.warnings; },
+    get localizedHash() { return (localizedHash ??= hashValue(c.localized)); },
+    get compareHash() { return digest.compareHash; },
+    get dropNames() { return digest.dropNames; },
+    get unionPresent() { return unionPresent; },
+    get hit() { return false; },
+    get entry(): CacheEntry { throw new Error(`loadFile: ${path} was loaded with the cache off and has no cache entry`); },
+    get rebuilt() { return false; },
+    get healed() { return false; },
+    real: () => c,
+    get localized() { return c.localized; },
+  };
+}
+
+/**
  * Loads one Starlight file through the import cache (spec 6.2, 6.5). The entry is a hit when its `sha256` equals the
  * SHA-256 of `buf` and its `to` and `ext` equal these; a hit is built from the entry without running the pipeline and
  * keeps nothing of `buf`. A miss runs the pipeline once and builds a new entry from the result. With `verify`, a hit
  * also runs the pipeline at once and compares every cached field.
+ *
+ * With `cache: false` (the caller's cache-off mode) the file is never looked up or summarized: the pipeline runs once,
+ * `entry` and `verify` are ignored, no SHA-256 is computed and nothing is cloned; the loaded file is a miss whose
+ * `entry` throws (see `loadedOff`), with the same field values a cache-on miss has.
  *
  * @param args.layout the validated Starlight layout.
  * @param args.col the layout's collection.
@@ -179,6 +212,7 @@ function loadedHit(
  * @param args.buf the file's bytes, read this run.
  * @param args.entry the cached entry for `path`, if any; it is never mutated.
  * @param args.verify whether a hit is checked against the pipeline's output at once.
+ * @param args.cache `false` for the cache-off mode: no lookup, no SHA-256, no summary, no entry.
  * @param deps.compute the pipeline (tests inject a counting one); `computeFile` by default.
  * @returns the loaded file.
  * @throws {ValidationError} on a miss (or a hit with `verify`), what `computeFile` throws; no entry is returned.
@@ -188,12 +222,13 @@ function loadedHit(
 export function loadFile(
   args: {
     layout: StarlightLayout; col: Collection; path: string; abs: string; to: string; ext: ".md" | ".mdx"; buf: Buffer;
-    entry: CacheEntry | undefined; verify: boolean;
+    entry: CacheEntry | undefined; verify: boolean; cache: boolean;
   },
   deps: { compute: typeof computeFile } = { compute: computeFile },
 ): LoadedFile {
   const { layout, col, path, to, ext, entry } = args;
   const compute = deps.compute;
+  if (!args.cache) return loadedOff(layout, col, path, compute(layout, col, path, to, ext, args.buf.toString("utf8")));
   const sha256 = sha256Of(args.buf);
   if (entry !== undefined && entry.sha256 === sha256 && entry.to === to && entry.ext === ext) {
     if (args.verify) {

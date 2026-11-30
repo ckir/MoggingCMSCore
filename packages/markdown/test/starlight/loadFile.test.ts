@@ -25,6 +25,17 @@ vi.mock("../../src/starlight/importStarlight.js", async (importOriginal) => {
   };
 });
 
+// Pass-through counters for the cache-off mode's tests: the SHA-256 of the bytes and the canonical hash.
+const work = vi.hoisted(() => ({ sha256: 0, hash: 0 }));
+vi.mock("../../src/starlight/parseCache.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/starlight/parseCache.js")>();
+  return { ...actual, sha256Of: (...args: Parameters<typeof actual.sha256Of>) => { work.sha256++; return actual.sha256Of(...args); } };
+});
+vi.mock("@mogging/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@mogging/core")>();
+  return { ...actual, hashValue: (...args: Parameters<typeof actual.hashValue>) => { work.hash++; return actual.hashValue(...args); } };
+});
+
 const tmp: string[] = [];
 afterEach(() => {
   flags.canonicalErrors = null;
@@ -91,11 +102,15 @@ function counting(): { compute: typeof computeFile; calls: () => number } {
 
 /** Loads `c` from disk: `entry` undefined is a miss. */
 function load(
-  c: Case, opts: { entry?: CacheEntry; verify?: boolean; compute?: typeof computeFile; disk?: { abs: string; buf: Buffer } } = {},
+  c: Case,
+  opts: { entry?: CacheEntry; verify?: boolean; cache?: boolean; compute?: typeof computeFile; disk?: { abs: string; buf: Buffer } } = {},
 ): LoadedFile {
   const disk = opts.disk ?? onDisk(c.path, c.text);
   return loadFile(
-    { layout, col: docs, path: c.path, abs: disk.abs, to: c.to, ext: c.ext, buf: disk.buf, entry: opts.entry, verify: opts.verify ?? false },
+    {
+      layout, col: docs, path: c.path, abs: disk.abs, to: c.to, ext: c.ext, buf: disk.buf, entry: opts.entry,
+      verify: opts.verify ?? false, cache: opts.cache ?? true,
+    },
     opts.compute === undefined ? undefined : { compute: opts.compute },
   );
 }
@@ -195,7 +210,7 @@ describe("loadFile: hit and miss", () => {
     changed[i] = changed[i] === 0x41 ? 0x42 : 0x41;
     const counter = counting();
     const l = loadFile(
-      { layout, col: docs, path: pageCase.path, abs: disk.abs, to: pageCase.to, ext: pageCase.ext, buf: changed, entry, verify: false },
+      { layout, col: docs, path: pageCase.path, abs: disk.abs, to: pageCase.to, ext: pageCase.ext, buf: changed, entry, verify: false, cache: true },
       { compute: counter.compute },
     );
     expect(l.hit).toBe(false);
@@ -499,3 +514,85 @@ describe("the parse contract", () => {
 /** Type check: `computeFile` returns exactly the five pinned fields. */
 const _shape = (c: ComputedFile): Record<"shared" | "localized" | "title" | "draft" | "warnings", unknown> => c;
 void _shape;
+
+describe("loadFile: the cache-off mode (cache: false)", () => {
+  /** A locale file with a present union value (`prev`) and `next: {}` (which the pipeline leaves out of the values). */
+  const localeCase: Case = {
+    name: "de/x.md", path: `${D}/de/x.md`, to: `${D}/x.md`, ext: ".md",
+    text: "---\ntitle: Hallo\nprev: Zurück\nnext: {}\n---\nText\n",
+  };
+  const offCases = [pageCase, mdxCase, localeCase];
+
+  /** The canonical hashes `computeFile` itself makes for `c` (the baseline every load pays). */
+  function computeHashes(c: Case): number {
+    const before = work.hash;
+    computeFile(layout, docs, c.path, c.to, c.ext, c.text);
+    return work.hash - before;
+  }
+
+  test.each(offCases.map((c) => [c.name, c] as const))("%s: the same field values as a cache-on miss, one compute, no entry", (_n, c) => {
+    const disk = onDisk(c.path, c.text);
+    const counter = counting();
+    const off = load(c, { disk, cache: false, compute: counter.compute });
+    const on = load(c, { disk });
+    expect(on.hit).toBe(false);
+    expect(summary(off)).toEqual(on.entry.file);
+    expect(off.hit).toBe(false);
+    expect(off.rebuilt).toBe(false);
+    expect(off.healed).toBe(false);
+    expect(counter.calls()).toBe(1);
+    const real = off.real();
+    expect(off.real()).toBe(real);
+    expect(off.localized).toBe(real.localized);
+    expect(off.shared).toBe(real.shared);
+    expect(counter.calls()).toBe(1);
+    expect(() => off.entry).toThrow(`loadFile: ${c.path} was loaded with the cache off and has no cache entry`);
+  });
+
+  test("a valid entry passed with cache: false is ignored: the pipeline runs once and the file is not a hit", () => {
+    const disk = onDisk(pageCase.path, pageCase.text);
+    const entry = load(pageCase, { disk }).entry;
+    const counter = counting();
+    const off = load(pageCase, { disk, entry, cache: false, verify: true, compute: counter.compute });
+    expect(off.hit).toBe(false);
+    expect(counter.calls()).toBe(1);
+  });
+
+  test.each(offCases.map((c) => [c.name, c] as const))("%s: no SHA-256, no clone and one canonical hash (the digest)", (_n, c) => {
+    const disk = onDisk(c.path, c.text);
+    const base = computeHashes(c);
+    const clone = vi.spyOn(globalThis, "structuredClone");
+    try {
+      // The pipeline clones values of its own (normalization); the summary's clone of `shared` comes on top.
+      computeFile(layout, docs, c.path, c.to, c.ext, c.text);
+      const pipelineClones = clone.mock.calls.length;
+      clone.mockClear();
+      work.sha256 = 0;
+      const h0 = work.hash;
+      const off = load(c, { disk, cache: false });
+      expect(work.sha256, "no SHA-256 with the cache off").toBe(0);
+      expect(clone.mock.calls.length, "no clone beyond the pipeline's own with the cache off").toBe(pipelineClones);
+      expect(work.hash - h0, "the pipeline's own hashes plus the digest's one").toBe(base + 1);
+      // localizedHash is computed on its first read only, once.
+      const h1 = work.hash;
+      expect(off.localizedHash).toBe(hashValue(off.localized));
+      const h2 = work.hash;
+      expect(h2 - h1).toBe(2); // the accessor's hash and the expectation's own
+      void off.localizedHash;
+      expect(work.hash).toBe(h2);
+
+      // The cache-on miss of the same file does the work the cache-off mode skips.
+      const h3 = work.hash;
+      clone.mockClear();
+      load(c, { disk });
+      expect(work.sha256, "a cache-on miss hashes the bytes once").toBe(1);
+      expect(clone.mock.calls.length, "a cache-on miss also clones its shared values once").toBe(pipelineClones + 1);
+      // `localizedHash`, plus the prepared copy's hash when the comparison changes the values: here only the `.mdx`
+      // page (a non-md richText root); the locale file's `next: {}` is not in its values, so nothing is dropped.
+      const prepared = c.ext === ".mdx" ? 1 : 0;
+      expect(work.hash - h3).toBe(base + 1 + prepared);
+    } finally {
+      clone.mockRestore();
+    }
+  });
+});
