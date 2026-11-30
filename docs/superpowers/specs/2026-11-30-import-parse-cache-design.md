@@ -85,12 +85,15 @@ folder (`manifest.ts:19`). Written with `writeFileAtomic` (`fsSafe.ts:76`), read
 
 ### 6.2 File format and validation
 `{ "format": 1, "context": "<hex>", "entries": { "<project-relative path>": Entry } }`; `Entry = { sha256, to, ext, file }`;
-`file: CachedFile = { shared, title, draft, warnings, localizedHash, localizedKeys, compareHash, dropNames, unionPresent }`:
+`file: CachedFile = { shared, title, draft, warnings, localizedHash, compareHash, dropNames, unionPresent }`:
 `shared` the canonical shared values; `title`, `draft` as `planSource` reads them from `english.data` (`:221-222`);
-`warnings` the `splitPage` warnings in order; `localizedHash` = `hashValue(localized)`; `localizedKeys` =
-`Object.keys(localized).length`; `compareHash` and `dropNames` from `localizedDigest` (`hashValue(prepared(col, localized,
-drop))` and the sorted `drop` set; equal to `localizedHash` when `drop` is empty and no top-level richText root has a mode
-other than `md`, in which case it is not hashed twice); `unionPresent` the union `value` names for which `present(localized[n])`.
+`warnings` the `splitPage` warnings in order; `localizedHash` = `hashValue(localized)` (the values are empty exactly when it
+equals `hashValue({})`, which is how the emptiness tests at `:164`, `:323` and `:612` are answered without the values);
+`compareHash` and `dropNames` from `localizedDigest` (`hashValue(prepared(col, localized, drop))` and the sorted `drop` set;
+equal to `localizedHash`, so hashed once, when none of the names in `drop` is an own key of the file's localized values and no
+top-level richText root has a mode other than `md`: the preset's `prev` and `next` union entries make `drop` non-empty for
+almost every file, but dropping a key the file does not have changes nothing); `unionPresent` the union `value` names for which
+`present(localized[n])`.
 An entry is valid when its `sha256` equals the SHA-256 of the file's bytes read this run and its `to` and `ext` equal this
 run's (`to` is the path the file is un-rebased to: its own for a source file, the English page's for a locale file).
 `context` is a SHA-256 over `{ format, fingerprint, layout, collection, sourceLocale }` (6.3); a different context discards
@@ -99,8 +102,8 @@ Reading is defensive, because the file is untrusted input: the path must not be 
 regular file (`fs.statSync(...).isFile()`, so a FIFO or a directory is a cold run, never a hang), and at most
 `MAX_CACHE_BYTES` (64 MB, by `st.size`); the JSON must have `format: 1` and the right shape, and every entry field is
 validated by type (`sha256`, `localizedHash`, `compareHash` 64 lowercase hex; `to` a non-empty string; `ext` `.md` or
-`.mdx`; `title` string or null; `draft` boolean; `warnings`, `dropNames`, `unionPresent` arrays of strings;
-`localizedKeys` a non-negative safe integer; `shared` a plain object with no `__proto__` key at any depth and no `slug` key).
+`.mdx`; `title` string or null; `draft` boolean; `warnings`, `dropNames`, `unionPresent` arrays of strings; `shared` a plain object
+with no `__proto__` key at any depth, arrays included, and no `slug` key).
 Anything wrong discards the whole cache with a one-line note: a cold run, never an error. Writing checks the symlink and the
 size (`Buffer.byteLength(json, "utf8")` against `MAX_CACHE_BYTES`, `JSON.stringify` inside a try) before it creates any
 folder or file, and a refused write leaves nothing behind.
@@ -120,22 +123,34 @@ The fingerprint cannot see a change in the pipeline's own code, so a committed g
 rebasing, `draft`, union values, a D5 pruning warning and `rebaseEsm`; a change that alters them fails it with a message
 telling the developer to bump `CACHE_FORMAT` and regenerate.
 
-### 6.4 Correctness rule: the cache only ever decides "nothing to do" (my call, from panel F2)
-The database is read and compared as today on every run. A cached value may decide that a file needs nothing (a source page
-whose two scopes both come out `none`; a locale file that classifies `published`, or `pending` without a publish, with nothing
-to write). Anything else, a write, a new document, a hand-work or earlier-version classification, a `missingFor` or the union
-carry-over, is rebuilt: `LoadedFile.real()` re-reads the file, verifies its SHA-256 against the entry's (a mismatch means
-the file changed during the run: an error naming the file), recomputes everything with the pipeline, and the planner
-re-derives the decision from those real values with the object-based functions (`decide` without `known`, `classifyHeads`,
-`classifyEarlier`). Data written to Postgres, `shared` and `localized` alike, therefore always comes from the file's real
-bytes. When `real()` shows a hit's cached values were wrong, the entry is replaced (the cache heals).
+### 6.4 Correctness rule: the cache only ever decides "nothing to do" (my call, from panel F2, F3 and round 2)
+The database is read and compared as today on every run. Only these two situations are decided from cached values, and each
+can only end in "nothing to do":
+- source: the page's document exists (`doc !== null`) and both scopes come out `none` from the cached `shared` and
+  `localizedHash`;
+- locale: the file's document exists and the digest classifies it `published`, or `pending` when it will not be published
+  (not `input.publish === true` with a `DRAFT_HUMAN` draft), so its act is `none`.
+Every other file is rebuilt BEFORE any decision that could write or that reads content: `LoadedFile.real()` re-reads the file,
+verifies its SHA-256 against the entry's (a mismatch means it changed during the run: an error naming the file), recomputes
+everything with the pipeline, and the planner takes every later decision from the real values with the object-based functions
+(`decide` without `known`, `classifyHeads`, `classifyEarlier`, `draftOf`, `missingLocalized`). That covers: a new page
+(`doc === null`: its cached `draft` and `title` decide whether it is created or skipped, `:284` and `:314`); a source page
+with any act other than `none`; a locale file the digest does not classify `published`/`pending` (hand work, behind); a
+`pending` file with `publish` and a `DRAFT_HUMAN` draft (the locale-draft rule reads `shared.draft` before it publishes,
+`:595` before `:632`); and the union carry-over. After a rebuild the planner repeats the "nothing to do" test with the real
+values (a rebuilt page whose real acts are all `none` is `unchanged`, `:325-326`) and creates the `SourcePage` record only then
+(`:315`). Data written to Postgres, `shared` and `localized` alike, therefore always comes from the file's real bytes.
+When `real()` shows a hit's cached values were wrong, the entry is replaced and the cache file is rewritten (it heals).
 
 ### 6.5 Lazy values
-`loadFile` returns a `LoadedFile`: the cached fields, `hit`, `entry`, and `real()`, memoized, plus accessors `shared` and
-`localized` that read through `real()` for a hit and are the computed values for a miss. Nothing is retained from the bytes
+`loadFile` returns a `LoadedFile`: the cached fields (so `shared` is the entry's current shared values: cached on a fast-path
+hit, real after a rebuild or on a miss; reading it never parses), `hit`, `entry`, `rebuilt` (set once `real()` has rebuilt a hit),
+`real()`, memoized, and the accessor `localized`, which calls `real()` for a hit and is the computed value for a miss. Nothing is retained from the bytes
 of a hit (measured by agy: keeping 12,000 decoded strings costs about 234 MB, because 8 of the 20 corpus pages hold code
-points above U+00FF; the file is re-read on demand instead). The planner must not read `localized` on the fast path:
-the source scopes hold `loaded` and its `localizedHash`/`localizedKeys`, the source page record exposes `localized` through
+points above U+00FF; the file is re-read on demand instead). A page that is `unchanged` exposes the stored published head's source-locale values as its `SourcePage.localized` (equal
+to the file's by the hash test), so `missingFor` (`:608-609`) on a locale file never rebuilds an unchanged English page. The
+planner must not read `localized` on the fast path:
+the source scopes hold `loaded` and its `localizedHash`, the source page record exposes `localized` through
 a getter, `LocaleItem.data` is `act.kind === "save" ? <values> : {}` (it is only read for `save`), and `readable` carries
 `loaded`, never a copy of `localized`. A `real()` failure is rethrown as `import cache rebuild failed for <path> (<message>);
 re-run with --no-cache` and stops the import loudly; it is raised from the planner (outside every per-file `try`), never from
@@ -147,13 +162,13 @@ inside `applySource` or `applyLocales`, whose `catch` blocks would turn it into 
   `cacheVerify?: boolean` (default `false`; on a hit it also runs the pipeline and compares every field, a difference is a
   file error naming the file; for tests and diagnostics). The location is fixed under `input.dir`.
 - Report: `StarlightImportDetails.cache` is always present: `{ enabled, hits, misses, rebuilt, note }`. `hits` and `misses` count
-  readable files (a file that errors counts in neither); `rebuilt` counts hits that had to be rebuilt from bytes (0 on a warm
-  unchanged run, which is also the guard against a cache that silently re-parses); `note` is `null` or one line (a discarded
+  readable files (a file that errors counts in neither); `rebuilt` counts hits whose `real()` ran (0 on a warm unchanged run, which is also the guard against a cache that silently
+  re-parses; `cacheVerify`'s own comparison is not counted); `note` is `null` or one line (a discarded
   cache, a refused link, a read-only folder), the read note and a write note joined with `"; "`. It is not in `warnings`, so
   the raw warnings order stays pinned (`importConcurrent.test.ts`).
 - Order: with `cache` on, the cache is read inside `planSource` after the directory, the collection and the source files are
   validated (`importStarlight.ts:178-190`); it is written after `applyLocales`, never on a dry run and never when the import
-  aborts (a `LicenceError`), and not at all when nothing changed (`misses === 0`, the same set of paths, no note), so an
+  aborts (a `LicenceError`), and not at all when nothing changed (`misses === 0`, no entry healed, the same set of paths, no note), so an
   all-unchanged run on a read-only checkout stays quiet. A write failure is a note, not an error. Two imports at once leave one
   whole file (atomic rename).
 - CLI: on by default for a Starlight project, `--no-cache` turns it off (my call: the database check makes it safe, and a
@@ -172,7 +187,9 @@ changes no write; a run that must write aborts before the cache is written); a f
 ### 6.8 Trust model (my call)
 The cache is trusted like the project's own files: it sits in the project root, is not shared, and a person who can plant a
 cache file can already change the files. By 6.4 a forged or stale entry can only make a file look `unchanged` (an omission) or
-trigger a rebuild; it can never put a value into the database. `--no-cache` bypasses it, and deleting `.mogging/cache` is
+trigger a rebuild; it can never put a value into the database. Until a rebuild, the informational parts of the report that
+come from the entry (a file's split warnings, the follows-English warnings, a safety stop's titles) can be wrong in the same
+way; `cacheVerify` and `--no-cache` give the real ones. `--no-cache` bypasses it, and deleting `.mogging/cache` is
 always safe.
 
 ## 7. Success measures (controller, top level, idle, two runs each, range quoted, background load stated uncontrolled)
@@ -186,15 +203,22 @@ measurement and the owner decides.
 ## 8. Step 0: the realistic perf harness
 A script (not a vitest arm) `packages/markdown/test/starlight/perfRealistic.ts`, run with `tsx` by the controller, builds 2,000
 pages x 6 locales from the 20 doc pages of `test/corpus` (not `README.md`), each file with its own front matter (`title`,
-`description`) and a unique first heading so every file is distinct, on a persistent schema, and times one scenario per
+`description`) and a unique first heading so every file is distinct, on a persistent schema through a pool of 8 with `concurrency: 8` in every scenario, and times one scenario per
 process: `seed` (first import, concurrency 8), `unchanged`, `changed` (120 files get one appended line), and `one` (a separate
-1-page project, cold then warm). Each prints wall time, query count and `maxRSS`.
+1-page project on its own schema, dropped and recreated each time, one line for the cold import and one for the warm). Each prints
+wall time, query count and `maxRSS`.
 
 ## 9. Left to the builder
 Names of private helpers; the exact probe text (it must cover 6.3); how `loadFile` splits between a pure function and the cache
 wrapper; the wording of notes and the CLI line.
 
-## 10. Panel ledger (round 1, agy, all verified before folding) and self-audit
+## 10. Panel ledger (agy rounds 1 and 2, all verified before folding) and self-audit
+Round 2 (7 findings, a fold audit): `shared` was a getter over `real()` (F1, the cache would have rebuilt every file) -> 6.5;
+the preset's `prev`/`next` keep `drop` non-empty so the one-hash shortcut never applied (F2) -> 6.2; the fast path was too
+wide for new pages, `pending` with `publish`, and a rebuild that finds nothing to do (F3) -> 6.4; a healed entry was never
+written (F4) -> 6.6; `missingFor` rebuilt an unchanged English page (F5) -> 6.5; test-gate holes (F6) and unexecutable steps (F7)
+-> the plan. `localizedKeys` was dropped from the format (emptiness is `localizedHash === hashValue({})`).
+Round 1:
 F1 eager reads at `:224,:315,:319,:638` -> 6.4, 6.5, plan Tasks 5 and 6; F2 `shared` written from the cache -> 6.4, 6.8, 6.2
 validation; F3 test gates -> `rebuilt` counter, raw warnings order, `statementCounts`/licence/verify/restore/prune/accept arms
 (plan Tasks 5 and 6), per-process RSS (8); F4 golden coverage -> 6.3; F5 retained text, double hashing, rewrites -> 6.2, 6.5, 6.6;
