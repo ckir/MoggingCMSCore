@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { boolean, defineCollection, defineConfig } from "@mogging/core";
 import { defineStarlightLayout } from "../../src/index.js";
 import {
-  CACHE_FORMAT, CACHE_PATH, MAX_CACHE_BYTES, behaviourFingerprint, cacheContext, readCache, sha256Of, writeCache,
+  CACHE_FORMAT, CACHE_PATH, MAX_CACHE_BYTES, behaviourFingerprint, behaviourProbe, cacheContext, readCache, sha256Of, writeCache,
 } from "../../src/starlight/parseCache.js";
 import type { CacheEntry } from "../../src/starlight/parseCache.js";
 import { docs, layout, layoutInput } from "./fixtures.js";
@@ -321,7 +321,7 @@ describe("symbolic links, special files and sizes", () => {
     fs.mkdirSync(abs(r), { recursive: true });
     const got = readCache(r, CTX);
     expect(got.entries.size).toBe(0);
-    expect(got.note).toEqual(expect.any(String));
+    expect(got.note).toContain("is not a regular file");
   });
 
   const hasMkfifo = ((): boolean => {
@@ -464,6 +464,17 @@ describe("behaviourFingerprint", () => {
     const a = behaviourFingerprint();
     expect(a).toMatch(/^[0-9a-f]{64}$/);
     expect(behaviourFingerprint()).toBe(a);
+  });
+  test("the probe output carries the locale comparison's digest (compareHash, dropNames)", () => {
+    const runs = behaviourProbe() as Array<Record<string, unknown>>;
+    const withDigest = runs.filter((r) => typeof r["compareHash"] === "string");
+    expect(withDigest.length).toBeGreaterThan(0);
+    for (const r of withDigest) {
+      expect(r["compareHash"]).toMatch(/^[0-9a-f]{64}$/);
+      expect(Array.isArray(r["dropNames"])).toBe(true);
+    }
+    expect(withDigest.some((r) => (r["dropNames"] as string[]).includes("prev"))).toBe(true);
+    expect(withDigest.some((r) => (r["dropNames"] as string[]).length === 0)).toBe(true);
   });
 });
 

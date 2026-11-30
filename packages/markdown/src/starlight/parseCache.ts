@@ -6,6 +6,7 @@ import type { Collection } from "@mogging/core";
 import { markdownToTree } from "../parse.js";
 import { readStarlightFile, splitPage } from "./frontMatter.js";
 import { assertNoSymlink, writeFileAtomic } from "./fsSafe.js";
+import { localizedDigest } from "./classify.js";
 import { canonical } from "./importStarlight.js";
 import { defineStarlightLayout } from "./layout.js";
 import type { StarlightLayout } from "./layout.js";
@@ -166,7 +167,7 @@ const PROBE_UNIONS: readonly string[] = [
   "prev: {}",
 ];
 
-/** One probe run: what `readStarlightFile`, `splitPage` and `canonical` produce, or the error text they raise. */
+/** One probe run: what `readStarlightFile`, `splitPage`, `canonical` and `localizedDigest` produce, or the error text they raise. */
 function probeRun(
   layout: StarlightLayout, col: Collection, source: string, mode: "md" | "mdx", filePath: string, toPath: string,
 ): unknown {
@@ -174,11 +175,13 @@ function probeRun(
     const file = readStarlightFile(source);
     const split = splitPage(layout, col, file, mode);
     const canon = canonical(layout, col, filePath, split.shared, split.localized, toPath);
+    const localizedHash = hashValue(canon.localized);
+    const digest = localizedDigest(layout, col, canon.localized, localizedHash);
     return {
       shared: canon.shared, localized: canon.localized, errors: canon.errors, warnings: split.warnings,
       title: typeof file.data["title"] === "string" ? file.data["title"] : null,
       draft: file.data["draft"] === true,
-      localizedHash: hashValue(canon.localized),
+      localizedHash, compareHash: digest.compareHash, dropNames: digest.dropNames,
       emptyHash: hashValue({}),
     };
   } catch (e) {
@@ -189,24 +192,13 @@ function probeRun(
 let fingerprint: string | null = null;
 
 /**
- * The behaviour fingerprint (spec 6.3): `hashValue` of the real import pipeline's output (`readStarlightFile`,
- * `splitPage`, `canonical`, `markdownToTree`) over a fixed probe through a small built-in layout and collection, never
- * the user's. The probe covers a Markdown page with front matter (a YAML anchor and merge key, nested keys, a
- * `fileRefs` value), a GFM table, a task list, strikethrough, an autolink, a labelled and attributed directive, an image
- * and a link; an MDX page with an import, a JSX element and an expression; a cross-folder rebase (`filePath` different
- * from `toPath`) with a `fileRefs` value; and a union entry present, absent and `{}`. A change in what the pipeline
- * produces for any of them changes the fingerprint and so discards every cache. It cannot see a change in the
- * pipeline's own code that leaves these outputs alone.
+ * The outputs of the real import pipeline over the fixed probe (spec 6.3), the value `behaviourFingerprint` hashes.
+ * Exported for the tests of the fingerprint only; it is not part of the package's public surface.
  *
- * Not included yet: the `localizedDigest` probe of spec 6.3 (`compareHash`, `dropNames`). That function is Task 3's
- * product and does not exist in `classify.ts` yet; Task 3 or 4 must extend the probe here (the fingerprint value
- * then changes, which is harmless before the first release).
- *
- * @returns 64 lowercase hex characters; computed once per process.
+ * @returns one entry per probe run: the pipeline's output (including `compareHash` and `dropNames`) or its error text.
  * @throws {ValidationError} only if the built-in probe layout or collection stops validating (a programming error).
  */
-export function behaviourFingerprint(): string {
-  if (fingerprint !== null) return fingerprint;
+export function behaviourProbe(): unknown[] {
   const col = probeCollection();
   const layout = probeLayout(col);
   const own = "src/content/docs/guide/page.md";
@@ -228,7 +220,26 @@ export function behaviourFingerprint(): string {
   }
   runs.push(probeRun(layout, col, "---\ntitle: Union\nprevToggle: false\n---\n", "md", own, own));
   runs.push(probeRun(layout, col, "---\ntitle: Union\nprevToggle: true\n---\n", "md", own, own));
-  fingerprint = hashValue(runs);
+  return runs;
+}
+
+/**
+ * The behaviour fingerprint (spec 6.3): `hashValue` of the real import pipeline's output (`readStarlightFile`,
+ * `splitPage`, `canonical`, `localizedDigest`, `markdownToTree`) over a fixed probe through a small built-in layout and
+ * collection, never the user's. The probe covers a Markdown page with front matter (a YAML anchor and merge key, nested
+ * keys, a `fileRefs` value), a GFM table, a task list, strikethrough, an autolink, a labelled and attributed directive,
+ * an image and a link; an MDX page with an import, a JSX element and an expression; a cross-folder rebase (`filePath`
+ * different from `toPath`) with a `fileRefs` value; and a union entry present, absent and `{}`. Each run's
+ * `compareHash` and `dropNames` come from `localizedDigest`. A change in what the pipeline produces for any of them
+ * changes the fingerprint and so discards every cache. It cannot see a change in the pipeline's own code that leaves
+ * these outputs alone.
+ *
+ * @returns 64 lowercase hex characters; computed once per process.
+ * @throws {ValidationError} only if the built-in probe layout or collection stops validating (a programming error).
+ */
+export function behaviourFingerprint(): string {
+  if (fingerprint !== null) return fingerprint;
+  fingerprint = hashValue(behaviourProbe());
   return fingerprint;
 }
 
@@ -377,7 +388,6 @@ export function readCache(root: string, context: string): { entries: Map<string,
     if (buf.length > MAX_CACHE_BYTES) return none(`import cache ignored: ${CACHE_PATH} is larger than ${MAX_CACHE_BYTES} bytes`);
     return { entries: parseCacheText(buf.toString("utf8"), context), note: null };
   } catch (e) {
-    if (e instanceof Invalid) return none(`import cache ignored: ${oneLine(e.message)}`);
     return none(`import cache ignored: ${oneLine(e instanceof Error ? e.message : String(e))}`);
   }
 }

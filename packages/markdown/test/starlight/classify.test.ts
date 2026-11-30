@@ -1,8 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { markdownToTree } from "../../src/parse.js";
-import { classifyEarlier, classifyHeads, sameLocalized } from "../../src/starlight/classify.js";
+import {
+  classifyEarlier, classifyHeads, classifyHeadsByDigest, localizedDigest, sameLocalized, sameLocalizedDigest,
+} from "../../src/starlight/classify.js";
 import type { FileClass } from "../../src/starlight/classify.js";
-import { boolean, defineCollection, defineConfig, json, object, richText, slug, text } from "@mogging/core";
+import { boolean, defineCollection, defineConfig, hashValue, json, object, richText, slug, text } from "@mogging/core";
 import { defineStarlightLayout } from "../../src/index.js";
 import { docs, layout } from "./fixtures.js";
 
@@ -149,5 +151,110 @@ describe("the layout and the collection drive the rule, not the fixture's names"
   test("a field named body that is not richText here is not reset", () => {
     const root = (mode: string) => ({ type: "root", version: 1, mode, children: [] });
     expect(sameLocalized(lay, other, v("A", { body: root("mdx") }), v("A", { body: root("md") }))).toBe(false);
+  });
+});
+
+describe("the digest form of the comparison", () => {
+  const withPrev = v("A", { prev: { label: "Zurueck" } });
+  const mdTree = markdownToTree("Hi\n", { mode: "md" });
+  const mdxTree = markdownToTree("Hi\n", { mode: "mdx" });
+  const pairs: Array<[string, Rec, Rec]> = [
+    ["equal", v("A"), v("A")],
+    ["one field differs", v("A"), v("B")],
+    ["a union value absent on the file and present on the version", v("A"), withPrev],
+    ["a union value present on the file and absent on the version", withPrev, v("A")],
+    ["a union value {} on the file", v("A", { prev: {} }), withPrev],
+    ["a union value that differs", v("A", { prev: { label: "Anders" } }), withPrev],
+    ["a richText root mdx on the file, md on the version", v("A", { body: mdxTree }), v("A", { body: mdTree })],
+    ["a richText root md on the file, mdx on the version", v("A", { body: mdTree }), v("A", { body: mdxTree })],
+    ["both empty", {}, {}],
+  ];
+
+  test.each(pairs)("sameLocalizedDigest equals sameLocalized: %s", (_name, file, version) => {
+    const digest = localizedDigest(layout, docs, file);
+    expect(sameLocalizedDigest(docs, digest, version)).toBe(sameLocalized(layout, docs, file, version));
+  });
+
+  test("the table covers both outcomes", () => {
+    const outcomes = new Set(pairs.map(([, f, ver]) => sameLocalized(layout, docs, f, ver)));
+    expect(outcomes).toEqual(new Set([true, false]));
+  });
+
+  test("classifyHeadsByDigest equals classifyHeads", () => {
+    const cases: Array<[string, Rec, { published: Rec | null; draft: Rec | null }]> = [
+      ["published matches", v("A"), { published: v("A"), draft: v("B") }],
+      ["draft matches", v("B"), { published: v("A"), draft: v("B") }],
+      ["neither matches", v("Z"), { published: v("A"), draft: v("B") }],
+      ["both null", v("A"), { published: null, draft: null }],
+      ["both match", v("A"), { published: v("A"), draft: v("A") }],
+      ["published null, draft matches", v("A"), { published: null, draft: v("A") }],
+    ];
+    const seen = new Set<string | null>();
+    for (const [, file, heads] of cases) {
+      const got = classifyHeadsByDigest(docs, localizedDigest(layout, docs, file), heads);
+      expect(got).toBe(classifyHeads(layout, docs, file, heads));
+      seen.add(got);
+    }
+    expect(seen).toEqual(new Set(["published", "pending", null]));
+  });
+
+  test("dropNames is sorted and holds exactly the union values the file lacks", () => {
+    const both = localizedDigest(layout, docs, v("A"));
+    expect(both.dropNames).toEqual(["next", "prev"]);
+    expect(both.dropNames).toEqual([...both.dropNames].sort());
+    expect(localizedDigest(layout, docs, v("A", { prev: { label: "L" } })).dropNames).toEqual(["next"]);
+    expect(localizedDigest(layout, docs, v("A", { next: { label: "L" }, prev: { label: "L" } })).dropNames).toEqual([]);
+    expect(localizedDigest(layout, docs, v("A", { prev: {}, next: null })).dropNames).toEqual(["next", "prev"]);
+    expect(localizedDigest(layout, docs, v("A", { prev: undefined })).dropNames).toContain("prev");
+  });
+
+  test("a drop set none of whose names is an own key of the file, with every root md, hashes the file itself", () => {
+    const file = v("A", { body: mdTree });
+    const d = localizedDigest(layout, docs, file);
+    expect(d.dropNames).toEqual(["next", "prev"]);
+    expect(d.compareHash).toBe(hashValue(file));
+  });
+
+  test("a drop name that is an own key forces the second hash", () => {
+    const file = v("A", { prev: {} });
+    const d = localizedDigest(layout, docs, file);
+    expect(d.dropNames).toEqual(["next", "prev"]);
+    expect(d.compareHash).toBe(hashValue(v("A")));
+    expect(d.compareHash).not.toBe(hashValue(file));
+  });
+
+  test("a richText root that is not md forces the second hash, whatever the drop set", () => {
+    const file = v("A", { next: { label: "N" }, prev: { label: "P" }, body: mdxTree });
+    const d = localizedDigest(layout, docs, file);
+    expect(d.dropNames).toEqual([]);
+    expect(d.compareHash).not.toBe(hashValue(file));
+    expect(d.compareHash).toBe(hashValue({ ...file, body: { ...mdxTree, mode: "md" } }));
+  });
+
+  test("a knownHash is returned as given on the fast path, so no second hash is computed", () => {
+    const fake = "f".repeat(64);
+    expect(localizedDigest(layout, docs, v("A"), fake).compareHash).toBe(fake);
+    expect(localizedDigest(layout, docs, v("A", { body: mdTree }), fake).compareHash).toBe(fake);
+  });
+
+  test("a knownHash is ignored when the file needs preparing", () => {
+    const fake = "f".repeat(64);
+    expect(localizedDigest(layout, docs, v("A", { prev: {} }), fake).compareHash).toBe(hashValue(v("A")));
+    expect(localizedDigest(layout, docs, v("A", { body: mdxTree }), fake).compareHash)
+      .toBe(hashValue(v("A", { body: { ...mdxTree, mode: "md" } })));
+  });
+
+  test("a digest read from a stored entry compares like a fresh one", () => {
+    const fresh = localizedDigest(layout, docs, v("A"));
+    const stored: { compareHash: string; dropNames: string[] } = JSON.parse(JSON.stringify(fresh));
+    expect(sameLocalizedDigest(docs, stored, withPrev)).toBe(true);
+    expect(sameLocalizedDigest(docs, stored, v("B"))).toBe(false);
+  });
+
+  test("localizedDigest does not mutate the file", () => {
+    const file = { ...v("A", { prev: {} }), body: mdxTree };
+    const before = JSON.stringify(file);
+    localizedDigest(layout, docs, file);
+    expect(JSON.stringify(file)).toBe(before);
   });
 });
