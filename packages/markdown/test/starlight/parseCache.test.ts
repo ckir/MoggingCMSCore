@@ -228,6 +228,22 @@ describe("readCache validation: the whole cache is discarded with a note", () =>
     expectDiscarded(root(), withSharedText('{"a":[1,{"__proto__":{"x":1}}]}'));
     expectDiscarded(root(), withSharedText('{"a":[[{"__proto__":null}]]}'));
   });
+  test("shared holding a lone surrogate, as a value, a key, in an array or at depth", () => {
+    for (const bad of ['"\\ud800"', '{"a":"x\\udc00y"}', '{"\\ud800":1}', '{"a":["ok","\\udbff"]}', '{"a":{"b":{"c":"\\ude00"}}}']) {
+      expectDiscarded(root(), withSharedText(bad));
+    }
+    // a high surrogate followed by a letter, and a low surrogate before a high one, are lone too
+    expectDiscarded(root(), withSharedText('{"a":"\\ud83dx"}'));
+    expectDiscarded(root(), withSharedText('{"a":"\\ude00\\ud83d"}'));
+  });
+  test("shared holding well-formed non-ASCII text is accepted", () => {
+    const r = root();
+    putRaw(r, withSharedText('{"a":"\\ud83d\\ude00","\\u00e9":"é","b":["日本語","😀"]}'));
+    const got = readCache(r, CTX);
+    expect(got.note).toBeNull();
+    expect(got.entries.size).toBe(1);
+    expect(got.entries.get("src/content/docs/a.md")?.file.shared).toEqual({ a: "😀", "é": "é", b: ["日本語", "😀"] });
+  });
   test("ext .txt, a missing ext, an empty to", () => {
     for (const [k, v] of [["ext", ".txt"], ["ext", undefined], ["to", ""], ["to", 3]] as const) {
       const d = validDoc();

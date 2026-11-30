@@ -287,21 +287,31 @@ const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !
 
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string");
 
-/** Whether `v` holds an own `__proto__` key at any depth, arrays included (an explicit stack, so depth cannot overflow). */
-function hasProtoKey(v: unknown): boolean {
+/** `String.prototype.isWellFormed` (Node >= 22; the compile target's library predates it): no lone UTF-16 surrogate. */
+const wellFormed = (s: string): boolean => (s as string & { isWellFormed(): boolean }).isWellFormed();
+
+/**
+ * What is wrong with a cached `shared` value, or `null`: an own `__proto__` key at any depth (arrays included), or a
+ * string (a value or a key) with a lone UTF-16 surrogate, which `JSON.parse` yields from an escape such as `"\ud800"` and
+ * which `hashValue` rejects later. An explicit stack, so depth cannot overflow.
+ */
+function sharedProblem(v: unknown): string | null {
   const stack: unknown[] = [v];
   while (stack.length > 0) {
     const cur = stack.pop();
-    if (Array.isArray(cur)) {
+    if (typeof cur === "string") {
+      if (!wellFormed(cur)) return "a string with a lone surrogate";
+    } else if (Array.isArray(cur)) {
       for (const x of cur) stack.push(x);
     } else if (typeof cur === "object" && cur !== null) {
       for (const k of Object.keys(cur)) {
-        if (k === "__proto__") return true;
+        if (k === "__proto__") return "a __proto__ key";
+        if (!wellFormed(k)) return "a key with a lone surrogate";
         stack.push((cur as Rec)[k]);
       }
     }
   }
-  return false;
+  return null;
 }
 
 /** Validates one entry by type (spec 6.2) and returns a clean copy that holds only the known fields. */
@@ -318,7 +328,8 @@ function validEntry(key: string, raw: unknown): CacheEntry {
   const shared = f["shared"];
   if (!isRec(shared)) throw new Invalid(`${where}: shared is not an object`);
   if (Object.hasOwn(shared, "slug")) throw new Invalid(`${where}: shared holds a slug key`);
-  if (hasProtoKey(shared)) throw new Invalid(`${where}: shared holds a __proto__ key`);
+  const problem = sharedProblem(shared);
+  if (problem !== null) throw new Invalid(`${where}: shared holds ${problem}`);
   const title = f["title"];
   if (title !== null && typeof title !== "string") throw new Invalid(`${where}: bad title`);
   if (typeof f["draft"] !== "boolean") throw new Invalid(`${where}: bad draft`);
