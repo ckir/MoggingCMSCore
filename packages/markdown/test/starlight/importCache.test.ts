@@ -133,6 +133,22 @@ async function twin(script: (arm: Arm) => Promise<void>, opts: { verify?: boolea
   return arms.on;
 }
 
+/**
+ * Makes the database reject the insert of a row of `locale` whose `title` is "boom", with a message free of any random
+ * id (so the two arms of a twin run report the same error text). A file with that title parses fine and fails only
+ * inside the apply transaction: no value of a locale file fails apply-time validation by itself (the fallback chain
+ * supplies a missing title and every other value is validated while the file is read).
+ */
+async function rejectBoom(sql: Sql, locale: string): Promise<void> {
+  await sql.unsafe(`create function reject_boom() returns trigger language plpgsql as $$ begin raise exception 'boom: rejected by the test'; end $$`);
+  await sql.unsafe(
+    `create trigger reject_boom before insert on document_localized for each row ` +
+      `when (new.locale = '${locale}' and new.data->>'title' = 'boom') execute function reject_boom()`,
+  );
+}
+
+const BOOM = "---\ntitle: boom\n---\nA text\n";
+
 const cacheOf = (s: Step | ImportReport) => ("report" in s ? s.report : s).starlight!.cache;
 const outcomes = (r: ImportReport): Record<string, string> =>
   Object.fromEntries(r.files.map((f) => [f.file.slice(D.length + 1), f.outcome]));
@@ -349,6 +365,71 @@ describe("the Starlight import cache (source pages)", () => {
     expect(cacheOf(on[1]!)).toMatchObject({ enabled: true, hits: 0, misses: 9, rebuilt: 0 });
     // The discarded cache was rewritten whole, so the next run is warm and quiet.
     expect(cacheOf(on[0]!)).toEqual({ enabled: true, hits: 0, misses: 9, rebuilt: 0, note: null });
+  });
+
+  // Spec 6.6: "a file that errors counts in neither hits nor misses"; spec 6.7: "a file that errors (not cached, the same
+  // error on every run)". These pages parse fine and fail only at apply time (the database rejects them, see `rejectBoom`).
+  test("a page that errors at apply time is not cached and counts in neither hits nor misses", async () => {
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      await rejectBoom(arm.sql, "en");
+      put(arm.root, "bad.md", BOOM);
+      const first = await arm.run({}, true);
+      expect(outcomes(first)["bad.md"]).toBe("error");
+      expect(first.errors.map((e) => e.file)).toEqual([`${D}/bad.md`]);
+      expect(first.errors[0]!.message).toMatch(/boom: rejected by the test/);
+      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual(ALL);
+      const before = arm.cache ? stamp(arm.root) : null;
+      const second = await arm.run({}, true);
+      expect(outcomes(second)["bad.md"]).toBe("error");
+      expect(second.errors).toEqual(first.errors);
+      if (before !== null) expect(stamp(arm.root), "nothing changed: not rewritten").toEqual(before);
+    });
+    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(9, 0, 0)]);
+  });
+
+  test("a page with a body and no title (an error at apply time, publish) is not cached and counts in neither hits nor misses", async () => {
+    // Not a twin run: the message names a document id that differs between two databases.
+    await withTestDb(async (sql) => {
+      await migrate(sql);
+      const ctx = ctxFor(sql);
+      const root = project({});
+      seed(root);
+      put(root, "bad.md", "---\ndescription: nothing to call it\n---\nA body without a title\n");
+      const run = () => importFolder(ctx, { dir: root, publish: true, starlight: { layout, cache: true } });
+      const first = await run();
+      expect(outcomes(first)["bad.md"]).toBe("error");
+      expect(first.errors[0]!.message).toMatch(/missing required field title/);
+      expect(Object.keys(readDoc(root).entries)).toEqual(ALL);
+      expect(cacheOf(first)).toEqual(counts(0, 9, 0));
+      const before = stamp(root);
+      const second = await run();
+      expect(outcomes(second)["bad.md"]).toBe("error");
+      expect(cacheOf(second)).toEqual(counts(9, 0, 0));
+      expect(stamp(root), "nothing changed: not rewritten").toEqual(before);
+    });
+  });
+
+  test("a cached page edited into a state that errors at apply time is dropped from the cache and from the counts", async () => {
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      await arm.run({}, true);
+      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual(ALL);
+      await rejectBoom(arm.sql, "en");
+      put(arm.root, "b.md", BOOM);
+      const second = await arm.run({}, true);
+      expect(outcomes(second)["b.md"]).toBe("error");
+      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual(ALL.filter((p) => p !== `${D}/b.md`));
+      const third = await arm.run({}, true);
+      expect(outcomes(third)["b.md"]).toBe("error");
+      expect(third.errors).toEqual(second.errors);
+      // Repairing the file caches it again.
+      put(arm.root, "b.md", page("B", "English b repaired"));
+      const fourth = await arm.run({}, true);
+      expect(outcomes(fourth)["b.md"]).toBe("updated");
+      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual(ALL);
+    });
+    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 0, 0), counts(8, 0, 0), counts(8, 1, 0)]);
   });
 
   test("prune on a warm cache equals cache off", async () => {
@@ -902,6 +983,39 @@ describe("the Starlight import cache (locale files): the rebuild rules", () => {
       if (arm.cache) expect(stamp(arm.root).bytes, "the healed entry is written back").toBe(pristine);
     });
     expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(9, 0, 1)]);
+  });
+
+  test("a locale file that errors at apply time is not cached and counts in neither hits nor misses", async () => {
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      await rejectBoom(arm.sql, "de");
+      put(arm.root, "de/b.md", BOOM);
+      const first = await arm.run({}, true);
+      expect(outcomes(first)["de/b.md"]).toBe("error");
+      expect(first.errors.map((e) => e.file)).toEqual([`${D}/de/b.md`]);
+      expect(first.errors[0]!.message).toMatch(/boom: rejected by the test/);
+      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual(ALL.filter((p) => p !== `${D}/de/b.md`));
+      const before = arm.cache ? stamp(arm.root) : null;
+      const second = await arm.run({}, true);
+      expect(outcomes(second)["de/b.md"]).toBe("error");
+      expect(second.errors).toEqual(first.errors);
+      if (before !== null) expect(stamp(arm.root), "nothing changed: not rewritten").toEqual(before);
+    });
+    expect(on.map(cacheOf)).toEqual([counts(0, 8, 0), counts(8, 0, 0)]);
+  });
+
+  test("a cached locale file edited into a state that errors at apply time is dropped from the cache and from the counts", async () => {
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      await arm.run({}, true);
+      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual(ALL);
+      await rejectBoom(arm.sql, "de");
+      put(arm.root, "de/b.md", BOOM);
+      const second = await arm.run({}, true);
+      expect(outcomes(second)["de/b.md"]).toBe("error");
+      if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual(ALL.filter((p) => p !== `${D}/de/b.md`));
+    });
+    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 0, 0)]);
   });
 
   test("a locale file with a front-matter error keeps its error, has no entry and counts in neither hits nor misses", async () => {

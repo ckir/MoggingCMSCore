@@ -437,16 +437,19 @@ async function planSource(ctx: Ctx, input: ImportInput & { starlight: StarlightI
 function finishCache(plan: Plan, root: string, dryRun: boolean): CacheDetails {
   const c = plan.cache;
   if (!c.enabled) return { enabled: false, hits: 0, misses: 0, rebuilt: 0, note: null };
-  const files = [...c.loaded.values()];
+  // A file whose outcome is `error` (it parsed, then failed at apply time) is neither counted nor cached (spec 6.6, 6.7):
+  // the same error is expected on every run. A `skipped` file is a valid entry, so it stays. `loaded` and `outcomes` share
+  // the project-relative path of the file as key, for source files and locale files alike.
+  const live = [...c.loaded].filter(([p]) => plan.outcomes.get(p)?.outcome !== "error");
+  const files = live.map(([, l]) => l);
   const hits = files.filter((l) => l.hit).length;
   const misses = files.length - hits;
   const rebuilt = files.filter((l) => l.rebuilt).length;
   let note = c.readNote;
   if (!dryRun) {
-    const samePaths = c.loaded.size === c.entries.size && [...c.loaded.keys()].every((p) => c.entries.has(p));
+    const samePaths = live.length === c.entries.size && live.every(([p]) => c.entries.has(p));
     if (misses > 0 || files.some((l) => l.healed) || !samePaths || c.readNote !== null) {
-      const paths = [...c.loaded.keys()].sort(byText);
-      const written = writeCache(root, c.context, new Map(paths.map((p) => [p, c.loaded.get(p)!.entry])));
+      const written = writeCache(root, c.context, new Map(live.map(([p, l]) => [p, l.entry] as const).sort((a, b) => byText(a[0], b[0]))));
       if (written !== null) note = note === null ? written : `${note}; ${written}`;
     }
   }
