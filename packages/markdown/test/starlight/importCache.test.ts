@@ -328,6 +328,29 @@ describe("the Starlight import cache (source pages)", () => {
     expect(cacheOf(on[1]!)).toEqual({ enabled: true, hits: 9, misses: 0, rebuilt: 0, note: null });
   });
 
+  test("a cached shared value holding 1e400 (Infinity) discards the cache with a note instead of aborting the import", async () => {
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      await arm.run();
+      if (arm.cache) {
+        // Raw JSON text: JSON.stringify would turn Infinity into null, but the file holds the digits 1e400.
+        const doc = readDoc(arm.root);
+        doc.entries[`${D}/a.md`]!.file["shared"] = "@@INF@@";
+        fs.writeFileSync(cacheFile(arm.root), JSON.stringify(doc).replace('"@@INF@@"', '{"extra":{"x":1e400}}'));
+      }
+      // Must not throw (it used to: hashValue rejects Infinity while the planner reads the entry).
+      const r = await arm.run();
+      expect(new Set(Object.values(outcomes(r)))).toEqual(new Set(["unchanged"]));
+    });
+    const note = cacheOf(on[1]!).note;
+    expect(note).toEqual(expect.any(String));
+    expect(note).toMatch(/^import cache ignored/);
+    expect(note).not.toMatch(/\n/);
+    expect(cacheOf(on[1]!)).toMatchObject({ enabled: true, hits: 0, misses: 9, rebuilt: 0 });
+    // The discarded cache was rewritten whole, so the next run is warm and quiet.
+    expect(cacheOf(on[0]!)).toEqual({ enabled: true, hits: 0, misses: 9, rebuilt: 0, note: null });
+  });
+
   test("prune on a warm cache equals cache off", async () => {
     const on = await twin(async (arm) => {
       seed(arm.root);

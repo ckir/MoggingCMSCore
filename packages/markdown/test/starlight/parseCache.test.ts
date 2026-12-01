@@ -236,6 +236,20 @@ describe("readCache validation: the whole cache is discarded with a note", () =>
     expectDiscarded(root(), withSharedText('{"a":"\\ud83dx"}'));
     expectDiscarded(root(), withSharedText('{"a":"\\ude00\\ud83d"}'));
   });
+  test("shared holding a non-finite number (1e400 parses to Infinity), at any depth, discards the cache", () => {
+    // JSON.parse yields Infinity for 1e400; hashValue would throw on it later and abort the whole import.
+    expect(JSON.parse("1e400")).toBe(Infinity);
+    for (const bad of ['{"extra":{"x":1e400}}', "[-1e400]", '{"top":1e400}', '{"a":[1,[2,{"b":[-1e400]}]]}', '{"a":[[[1e400]]]}']) {
+      expectDiscarded(root(), withSharedText(bad));
+    }
+  });
+  test("shared holding large but finite numbers is accepted", () => {
+    const r = root();
+    putRaw(r, withSharedText('{"a":1e300,"b":[-1e300,0,1.5]}'));
+    const got = readCache(r, CTX);
+    expect(got.note).toBeNull();
+    expect(got.entries.size).toBe(1);
+  });
   test("shared holding well-formed non-ASCII text is accepted", () => {
     const r = root();
     putRaw(r, withSharedText('{"a":"\\ud83d\\ude00","\\u00e9":"é","b":["日本語","😀"]}'));

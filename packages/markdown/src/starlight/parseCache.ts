@@ -292,9 +292,10 @@ const wellFormed = (s: string): boolean => (s as string & { isWellFormed(): bool
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string" && wellFormed(s));
 
 /**
- * What is wrong with a cached `shared` value, or `null`: an own `__proto__` key at any depth (arrays included), or a
- * string (a value or a key) with a lone UTF-16 surrogate, which `JSON.parse` yields from an escape such as `"\ud800"` and
- * which `hashValue` rejects later. An explicit stack, so depth cannot overflow.
+ * What is wrong with a cached `shared` value, or `null`: an own `__proto__` key at any depth (arrays included), a
+ * string (a value or a key) with a lone UTF-16 surrogate, which `JSON.parse` yields from an escape such as `"\ud800"`, or
+ * a non-finite number, which `JSON.parse` yields from `1e400`; `hashValue` rejects both later. An explicit stack, so
+ * depth cannot overflow.
  */
 function sharedProblem(v: unknown): string | null {
   const stack: unknown[] = [v];
@@ -302,6 +303,8 @@ function sharedProblem(v: unknown): string | null {
     const cur = stack.pop();
     if (typeof cur === "string") {
       if (!wellFormed(cur)) return "a string with a lone surrogate";
+    } else if (typeof cur === "number") {
+      if (!Number.isFinite(cur)) return "a non-finite number";
     } else if (Array.isArray(cur)) {
       for (const x of cur) stack.push(x);
     } else if (typeof cur === "object" && cur !== null) {
