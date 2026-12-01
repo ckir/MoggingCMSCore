@@ -662,6 +662,31 @@ describe("mogging import --no-cache", () => {
     });
   });
 
+  test("a note is the last line, after the warnings and after the errors (spec 6.6)", async () => {
+    await withDb(async (sql) => {
+      const drifted = ASTRO_ROOT_DE_ZH.replace(/\s*"zh-cn": \{[^}]*\},/, "");
+      const root = starlightProject({
+        [`${D}/a.md`]: page("A"),
+        // A body and no title: it parses, and fails at apply time because a published page needs its title.
+        [`${D}/bad.md`]: "---\ndescription: nothing to call it\n---\nA body without a title\n",
+        "astro.config.mjs": drifted,
+      });
+      expect((await go(sql, root, ["import"])).code, "the page that errors makes the first import fail").not.toBe(0);
+      writeFileSync(join(root, CACHE_FILE), "{ not json");
+      const r = await go(sql, root, ["import"]);
+      const all = lines(r.out);
+      const w = all.findIndex((l) => l.startsWith("warning:"));
+      const e = all.findIndex((l) => l.startsWith("error:"));
+      const c = all.findIndex((l) => l.startsWith("cache:"));
+      expect(w, "a warning line").toBeGreaterThanOrEqual(0);
+      expect(e, "an error line").toBeGreaterThanOrEqual(0);
+      expect(all.filter((l) => l.startsWith("cache:")), "exactly one cache line, the note").toHaveLength(1);
+      expect(c, "the note comes after the error").toBeGreaterThan(e);
+      expect(c, "the note comes after the warning").toBeGreaterThan(w);
+      expect(c, "the note is the last line").toBe(all.length - 1);
+    });
+  });
+
   test("--json carries starlight.cache with its five fields", async () => {
     await withDb(async (sql) => {
       const root = starlightProject({ [`${D}/a.md`]: page("A") });

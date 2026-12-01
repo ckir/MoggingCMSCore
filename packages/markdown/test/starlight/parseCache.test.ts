@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { boolean, defineCollection, defineConfig } from "@mogging/core";
+import { boolean, defineCollection, defineConfig, hashValue } from "@mogging/core";
 import { defineStarlightLayout } from "../../src/index.js";
 import * as frontMatter from "../../src/starlight/frontMatter.js";
 import {
@@ -490,6 +490,22 @@ describe("cacheContext", () => {
       collections: [docs], locales: { source: "en", chains: { de: ["en"], "zh-CN": ["en"] } },
     }));
     expect(cacheContext(again, docs, "en")).toBe(base());
+  });
+
+  test("is the hash of exactly the format, the behaviour fingerprint, the layout, the collection, the source locale and the ICU and Unicode versions", () => {
+    // Pins every key name and each contribution: dropping or blanking any of them (the fingerprint, the format, ...)
+    // changes the digest, while nothing else in this suite would notice, since the fingerprint is constant per process.
+    const expected = hashValue({
+      format: CACHE_FORMAT,
+      fingerprint: behaviourFingerprint(),
+      layout,
+      collection: docs,
+      sourceLocale: "en",
+      icu: process.versions.icu ?? null,
+      unicode: process.versions.unicode ?? null,
+    });
+    expect(base()).toBe(expected);
+    expect(behaviourFingerprint()).toMatch(/^[0-9a-f]{64}$/);
   });
 
   test("differs for a layout with one more entry", () => {

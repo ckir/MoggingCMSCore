@@ -50,6 +50,53 @@ describe("statement sequence per transaction kind", () => {
   });
 });
 
+/**
+ * With the cache on, the SQL the import issues is unchanged: not only inside the write transactions (the golden above)
+ * but over the whole log, reads outside a transaction included (the directory listing, the document and locale-row
+ * reads, the licence read). `transactionsOf` drops everything outside `begin` .. `commit`, so a cache that paged
+ * `listLocaleRows` differently or added a read would pass the tests above; this one compares every statement.
+ *
+ * Both arms run the same three-phase scenario on their own fresh schema, each phase's statements taken between two
+ * reports. The cache-on arm's phase A is cold (it only writes the cache file, no SQL) and phases B and C are warm, so
+ * the equality holds for the first import and for the warm ones alike.
+ */
+describe("the whole statement log with the cache on", () => {
+  /** Whitespace-normalized statement texts of each phase of the scenario. */
+  async function logsPerPhase(extra: Partial<StarlightImportOptions>): Promise<string[][]> {
+    let phases: string[][] = [];
+    await withTestDb(async (sql) => {
+      await migrate(sql);
+      const cap = await capturingSql(sql);
+      try {
+        cap.reset();
+        const seen: string[][] = [];
+        await runScenario(sql, ctxFor(cap.sql), extra, () => {
+          seen.push(cap.statements().map((t) => t.replace(/\s+/g, " ").trim()));
+          cap.reset();
+        });
+        phases = seen;
+      } finally {
+        await cap.sql.end();
+      }
+    });
+    return phases;
+  }
+
+  it("is equal with the cache off and on, for the cold first import and the warm ones", async () => {
+    const off = await logsPerPhase({});
+    const on = await logsPerPhase({ cache: true });
+    expect(off).toHaveLength(3);
+    expect(on).toHaveLength(3);
+    // The comparison is not vacuous: every phase issues reads outside any transaction, and writes inside one.
+    for (const [i, log] of off.entries()) {
+      expect(log.length, `phase ${i}: statements captured`).toBeGreaterThan(10);
+      expect(log.some((t) => t.toLowerCase() === "begin"), `phase ${i}: a write transaction`).toBe(true);
+      expect(log.some((t) => /^select .* from documents/i.test(t) && !/for update/i.test(t)), `phase ${i}: a read outside the writes`).toBe(true);
+    }
+    for (let i = 0; i < 3; i++) expect(on[i], `phase ${i}: the statements with the cache on equal those with it off`).toEqual(off[i]);
+  });
+});
+
 /** Runs the scenario with `extra` on a capturing connection and checks its write transactions against the golden. */
 async function pinSequences(
   extra: Partial<StarlightImportOptions>, onReport?: (name: string, r: ImportReport) => void,

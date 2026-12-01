@@ -328,6 +328,34 @@ describe("the Starlight import cache (source pages)", () => {
     }
   });
 
+  // The symbolic link test above covers a write failure that follows a read note; this one has none: the first import
+  // finds no cache file at all, and only the write fails (a read-only .mogging), so the note is the write note alone.
+  test.skipIf(process.getuid?.() === 0)("a first import whose cache cannot be written succeeds with the write note alone", async () => {
+    let locked: string | null = null;
+    try {
+      const on = await twin(async (arm) => {
+        seed(arm.root);
+        if (arm.cache) {
+          locked = path.join(arm.root, ".mogging");
+          fs.mkdirSync(locked);
+          fs.chmodSync(locked, 0o555);
+        }
+        const first = await arm.run();
+        expect(first.errors, "the import itself succeeds").toEqual([]);
+        expect(first.files).toHaveLength(9);
+        if (arm.cache) expect(fs.readdirSync(locked!), "nothing was written").toEqual([]);
+      });
+      const { note, ...rest } = cacheOf(on[0]!);
+      expect(rest).toEqual({ enabled: true, hits: 0, misses: 9, rebuilt: 0 });
+      expect(note).toEqual(expect.any(String));
+      expect(note).toMatch(/^import cache not written: /);
+      expect(note).not.toMatch(/ignored/);
+      expect(note).not.toMatch(/[\r\n]/);
+    } finally {
+      if (locked !== null) fs.chmodSync(locked, 0o755);
+    }
+  });
+
   test("a file with a front-matter error keeps its error, has no entry and counts in neither hits nor misses", async () => {
     const on = await twin(async (arm) => {
       seed(arm.root);
