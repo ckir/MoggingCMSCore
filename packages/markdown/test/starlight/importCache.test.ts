@@ -460,6 +460,24 @@ describe("the Starlight import cache (source pages)", () => {
     expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 0, 0), counts(8, 0, 0), counts(8, 1, 0)]);
   });
 
+  test("a cached page that is rebuilt and then errors at apply time is a hit but is not counted as rebuilt", async () => {
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      put(arm.root, "boom.md", BOOM);
+      const first = await arm.run({}, true);
+      expect(outcomes(first)["boom.md"]).toBe("created");
+      // The file is unchanged (a cache hit), but its document is gone, so the page is rebuilt and created again, which fails.
+      await deleteDocument(arm.ctx, { docId: (await docOf(arm.ctx, "boom")).id });
+      await rejectBoom(arm.sql, "en");
+      const second = await arm.run({}, true);
+      expect(outcomes(second)["boom.md"]).toBe("error");
+      expect(second.errors.map((e) => e.file)).toEqual([`${D}/boom.md`]);
+    });
+    expect(cacheOf(on[0]!)).toEqual(counts(0, 10, 0));
+    // The errored page is dropped from every count: no hit, no miss and, being excluded as a whole, no rebuild.
+    expect(cacheOf(on[1]!)).toEqual(counts(9, 0, 0));
+  });
+
   test("prune on a warm cache equals cache off", async () => {
     const on = await twin(async (arm) => {
       seed(arm.root);

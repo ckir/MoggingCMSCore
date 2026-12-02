@@ -508,6 +508,11 @@ describe("cacheContext", () => {
     expect(behaviourFingerprint()).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  test("the behaviour fingerprint is exactly the hash of the built-in probe", () => {
+    // Without this, a constant fingerprint would leave every other test green: the probe would feed nothing.
+    expect(behaviourFingerprint()).toBe(hashValue(behaviourProbe()));
+  });
+
   test("differs for a layout with one more entry", () => {
     const docs2 = defineCollection("docs", { ...docs.fields, flag: boolean() });
     const cfg2 = defineConfig({ collections: [docs2], locales: { source: "en", chains: { de: ["en"] } } });
