@@ -51,7 +51,9 @@ describe("the Starlight import end state", () => {
   // pages, each with de and zh-cn) all go through the cache. A misses all 9. B changes only de/a.md (the miss) and
   // rebuilds nothing: de/c.md is a pending DRAFT_HUMAN draft, but B does not publish. C changes only de/b.md (the miss)
   // and publishes, so the two pending DRAFT_HUMAN drafts are rebuilt before they are decided: de/a.md (B's draft,
-  // published) and de/c.md (empty title, held back as incomplete). The English pages never change and never rebuild.
+  // published) and de/c.md (empty title, held back as incomplete). The English pages never change, but each locale
+  // file that can be published reads its English page's real values (spec 6.8), so C also rebuilds the English pages
+  // a, b and c (5 in all) and B, which publishes nothing, rebuilds none.
   for (const extra of [{ cache: true }, { cache: true, cacheVerify: true }]) {
     test(`with ${JSON.stringify(extra)} the three phases leave the same golden end state`, async () => {
       await withTestDb(async (sql) => {
@@ -72,6 +74,6 @@ function expectedCache(names: string[]): Array<[string, CacheDetails]> {
   return [
     [a, { enabled: true, hits: 0, misses: 9, rebuilt: 0, note: null }],
     [b, { enabled: true, hits: 8, misses: 1, rebuilt: 0, note: null }],
-    [c, { enabled: true, hits: 8, misses: 1, rebuilt: 2, note: null }],
+    [c, { enabled: true, hits: 8, misses: 1, rebuilt: 5, note: null }],
   ];
 }

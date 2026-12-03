@@ -38,14 +38,15 @@ describe("statement sequence per transaction kind", () => {
 
   // With the cache on, the SQL the import issues is unchanged: the same golden. Phases B and C run on the cache phase A
   // wrote; all 9 files go through it. B and C each change one German file (a miss); C publishes, so it rebuilds the two
-  // pending DRAFT_HUMAN drafts (de/a.md and de/c.md) before deciding them (see endState.test.ts).
+  // pending DRAFT_HUMAN drafts (de/a.md and de/c.md) before deciding them, and the three English pages that publishing
+  // reads (see endState.test.ts).
   it("pins the same statements with the cache on, phases B and C on a warm cache", async () => {
     const seen: CacheDetails[] = [];
     await pinSequences({ cache: true }, (_name, r) => { seen.push(r.starlight!.cache); });
     expect(seen).toEqual([
       { enabled: true, hits: 0, misses: 9, rebuilt: 0, note: null },
       { enabled: true, hits: 8, misses: 1, rebuilt: 0, note: null },
-      { enabled: true, hits: 8, misses: 1, rebuilt: 2, note: null },
+      { enabled: true, hits: 8, misses: 1, rebuilt: 5, note: null },
     ]);
   });
 });

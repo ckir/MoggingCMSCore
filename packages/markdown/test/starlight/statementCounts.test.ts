@@ -29,7 +29,7 @@ describe("statement counts per transaction kind", () => {
   });
 
   // With the cache on, the import issues the same statements: phases B and C run on the cache phase A wrote, B and C
-  // each change one German file (a miss), C rebuilds its two pending DRAFT_HUMAN drafts (see endState.test.ts), and
+  // each change one German file (a miss), C rebuilds its two pending DRAFT_HUMAN drafts and the three English pages their publishing reads (see endState.test.ts), and
   // every phase still writes, so the licence is read once per import.
   it("pins the same statements with the cache on", async () => {
     const seen: CacheDetails[] = [];
@@ -37,7 +37,7 @@ describe("statement counts per transaction kind", () => {
     expect(seen).toEqual([
       { enabled: true, hits: 0, misses: 9, rebuilt: 0, note: null },
       { enabled: true, hits: 8, misses: 1, rebuilt: 0, note: null },
-      { enabled: true, hits: 8, misses: 1, rebuilt: 2, note: null },
+      { enabled: true, hits: 8, misses: 1, rebuilt: 5, note: null },
     ]);
   });
 });

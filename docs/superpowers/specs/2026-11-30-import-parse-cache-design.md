@@ -208,16 +208,20 @@ What a deliberately forged entry can and cannot do:
   field is replaced by the real one.
 - It can make a file look unchanged, so that the file's change is skipped in this run (6.4: an omission, never a value in the
   database).
-- Because a locale file's publish decision reads the English page's stored state (its stored `shared` and stored localized values), a forged English
-  entry can also change whether a locale file is published: with a forged English `shared`, the edit of a locale file was
-  published instead of being saved as a draft (verified at the final review). The written content is still the locale
-  file's real content; only the publish decision differs. Hardening against this is the TODO item that rebuilds the English
-  page before any write-capable locale decision.
+- A locale file's publish decision reads the English page (the draft rule reads its `shared`, the completeness check its
+  localized values). A page the source pass decided from the cache alone holds the CACHED `shared` and the STORED
+  localized values, so a forged English entry could change whether a locale file was published (verified at the final
+  review; hardened afterwards). Now every locale decision that can PUBLISH (a `hand work` file on day one or with
+  `publish`, a `pending` file with `publish` over a `DRAFT_HUMAN` draft) reads the English page through its real values:
+  `planLocales` rebuilds the page with `real()` first (once per page; a forged entry is healed and rewritten), so the
+  decision is the cache-off one. A save that stays a draft never needs the page and does not rebuild it. The English page's
+  OWN import is not redone, so the omission above remains: a forged English entry can still make the page's edit wait for
+  the next run (the healed entry lets it through then).
 - A malformed entry (a wrong type, a `slug` or `__proto__` key in `shared`, or a string with a lone UTF-16 surrogate in
   `shared`) discards the whole cache with a one-line note (6.2).
 
 Until a rebuild, the informational parts of the report that come from an entry (a file's split warnings, the follows-English
-and locale-draft warnings) can be wrong in the same way; `cacheVerify` and `--no-cache` give the real ones. A safety stop's
+and locale-draft warnings of a file that is not published) can be wrong in the same way; `cacheVerify` and `--no-cache` give the real ones. A safety stop's
 titles are not among them: a new page is rebuilt before its title is read. `--no-cache` bypasses the cache, and deleting
 `.mogging/cache` is always safe.
 
