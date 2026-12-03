@@ -1379,7 +1379,8 @@ describe("the Starlight import cache: a forged English entry does not steer a lo
     // English really says draft: true, so the restored file's flag holds nothing back: it is published again.
     expect(off.seen).toMatchObject({ published: true, draft: false, outcome: "updated" });
     expect(on.seen).toEqual(off.seen);
-    // A behind file is a hit decided from its digest, so only the English page is rebuilt.
+    // The German file's bytes changed since the last run, so it is a miss (its digest comes from its real values): only the
+    // English page counts as rebuilt.
     expectForged(on.report, 1);
   });
 });

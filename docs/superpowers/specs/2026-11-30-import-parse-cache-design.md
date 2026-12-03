@@ -225,7 +225,7 @@ What a deliberately forged entry can and cannot do:
 Until a rebuild, the informational parts of the report that come from an entry (a file's split warnings, the follows-English
 and locale-draft warnings of a file that is not published) can be wrong in the same way. An English page that a publishing
 locale file rebuilt in this run is read by every locale file of that page, whatever order they are visited in, so its
-siblings' warnings are the cache-off ones too (the rebuilds happen before any file reads the page); `cacheVerify` and `--no-cache` give the real ones. A safety stop's
+siblings' warnings about the English page are the cache-off ones too (the rebuilds happen before any file reads the page; what a sibling's own forged entry says is still covered by the sentence above); `cacheVerify` and `--no-cache` give the real ones. A safety stop's
 titles are not among them: a new page is rebuilt before its title is read. `--no-cache` bypasses the cache, and deleting
 `.mogging/cache` is always safe.
 
