@@ -73,6 +73,23 @@ describe("markdownToTree", () => {
     expect(html.source).toBe("<div>\n  x\n</div>");
   });
 
+  test("repeated parses and interleaved modes give identical trees (the parser holds no state between calls)", () => {
+    const md = "# T\n\n:::note\nhi *there* [l](http://x)\n:::\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n- item\n";
+    const mdx = '<Badge text="x" /> and {name}\n';
+    const firstMd = markdownToTree(md);
+    const firstMdx = markdownToTree(mdx, { mode: "mdx" });
+    // `{name}` and `<Badge />` are MDX syntax: in md mode they stay plain text, in mdx mode they are opaque nodes. A parser
+    // that leaked the mdx extensions into the md one (or the reverse) would change one of these.
+    const mdOfMdxSource = markdownToTree(mdx);
+    for (let i = 0; i < 3; i++) {
+      expect(markdownToTree(md)).toEqual(firstMd);
+      expect(markdownToTree(mdx, { mode: "mdx" })).toEqual(firstMdx);
+      expect(markdownToTree(mdx)).toEqual(mdOfMdxSource);
+    }
+    expect(JSON.stringify(mdOfMdxSource)).not.toContain("mdxJsxTextElement");
+    expect(JSON.stringify(firstMdx)).toContain("mdxJsxTextElement");
+  });
+
   test("mdx mode", () => {
     const src = '<Badge text="x" /> and {name}\n';
     const m = markdownToTree(src, { mode: "mdx" });
