@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -533,6 +533,173 @@ describe("mogging import --concurrency", () => {
         limit: "pool",
         poolMax: 1,
       });
+    });
+  });
+});
+
+describe("mogging import --no-cache", () => {
+  const CACHE_FILE = ".mogging/cache/import.json";
+  const REUSED = /^cache: (\d+) of (\d+) files reused$/;
+  const reuseLines = (out: string): string[] => lines(out).filter((l) => l.startsWith("cache:"));
+
+  test("a generic project is told --no-cache needs a Starlight project, like --prune", async () => {
+    await withDb(async (sql) => {
+      const dir = mkdtempSync(join(tmpdir(), "mogging-cli-generic-"));
+      dirs.push(dir);
+      const errs: string[] = [];
+      for (const flag of ["--prune", "--no-cache"]) {
+        const t = testDeps(sql);
+        expect(await run(["import", dir, flag], t)).toBe(2);
+        errs.push(t.stderr().replace(/ in \S+mogging\.config\.ts\)/, " in <config>)"));
+      }
+      expect(errs[1]).toContain("import: --no-cache needs a Starlight project (an `export const starlight` in ");
+      expect(errs[1]!.replace("--no-cache", "--prune")).toBe(errs[0]);
+    });
+  });
+
+  test("the usage string lists [--no-cache]", async () => {
+    await withDb(async (sql) => {
+      const dir = mkdtempSync(join(tmpdir(), "mogging-cli-generic-"));
+      dirs.push(dir);
+      const t = testDeps(sql);
+      expect(await run(["import"], t)).toBe(2);
+      expect(t.stderr()).toContain("[--no-cache]");
+    });
+  });
+
+  test("a first run prints no reuse line and the second prints N of N files reused", async () => {
+    await withDb(async (sql) => {
+      const root = starlightProject({ [`${D}/a.md`]: page("A"), [`${D}/de/a.md`]: page("Eins") });
+      const first = await go(sql, root, ["import"]);
+      expect(first.code).toBe(0);
+      expect(reuseLines(first.out)).toEqual([]);
+      const second = await go(sql, root, ["import"]);
+      expect(second.code).toBe(0);
+      const reuse = reuseLines(second.out);
+      expect(reuse).toHaveLength(1);
+      const m = REUSED.exec(reuse[0]!)!;
+      expect(m).not.toBeNull();
+      expect(Number(m[1])).toBeGreaterThan(0);
+      expect(m[1]).toBe(m[2]);
+    });
+  });
+
+  test("a partial hit prints hits of hits+misses, the denominator counting every loaded file", async () => {
+    await withDb(async (sql) => {
+      const files = {
+        [`${D}/a.md`]: page("A"), [`${D}/b.md`]: page("B"), [`${D}/de/a.md`]: page("Eins"), [`${D}/de/b.md`]: page("Zwei"),
+      };
+      const root = starlightProject(files);
+      expect((await go(sql, root, ["import"])).code).toBe(0);
+      // One edited English file is a miss; every other file's bytes, `to` and `ext` are unchanged, so each one hits.
+      const edited = [`${D}/a.md`];
+      for (const f of edited) write(root, f, page("A edited"));
+      const total = Object.keys(files).length;
+      const misses = edited.length;
+      const hits = total - misses;
+      expect(hits).toBeGreaterThan(0);
+      expect(misses).toBeGreaterThan(0);
+      const second = await go(sql, root, ["import"]);
+      expect(second.code).toBe(0);
+      expect(reuseLines(second.out)).toEqual([`cache: ${hits} of ${total} files reused`]);
+    });
+  });
+
+  test("the reuse line comes right after the concurrency line, before the file lines", async () => {
+    await withDb(async (sql) => {
+      const root = starlightProject({ [`${D}/a.md`]: page("A") });
+      expect((await go(sql, root, ["import"])).code).toBe(0);
+      const second = lines((await go(sql, root, ["import"])).out);
+      expect(second[0]).toBe("concurrency: 1 of 4 (the pool allows 1)");
+      expect(second[1]).toMatch(REUSED);
+      expect(second[2]).toBe(`unchanged ${D}/a.md`);
+    });
+  });
+
+  test("--no-cache prints no reuse line and leaves the cache file's bytes unchanged", async () => {
+    await withDb(async (sql) => {
+      const root = starlightProject({ [`${D}/a.md`]: page("A") });
+      expect((await go(sql, root, ["import"])).code).toBe(0);
+      const before = readFileSync(join(root, CACHE_FILE));
+      write(root, `${D}/a.md`, page("A edited"));
+      const r = await go(sql, root, ["import", "--no-cache"]);
+      expect(r.code).toBe(0);
+      expect(lines(r.out)).toContain(`updated ${D}/a.md`);
+      expect(reuseLines(r.out)).toEqual([]);
+      expect(readFileSync(join(root, CACHE_FILE)).equals(before)).toBe(true);
+    });
+  });
+
+  test("a corrupt cache file prints its note as the last line", async () => {
+    await withDb(async (sql) => {
+      const root = starlightProject({ [`${D}/a.md`]: page("A") });
+      expect((await go(sql, root, ["import"])).code).toBe(0);
+      writeFileSync(join(root, CACHE_FILE), "{ not json");
+      const r = await go(sql, root, ["import", "--json"]);
+      const note = JSON.parse(r.out).data.starlight.cache.note as string;
+      expect(typeof note).toBe("string");
+      writeFileSync(join(root, CACHE_FILE), "{ not json");
+      const text = await go(sql, root, ["import"]);
+      expect(text.code).toBe(0);
+      const all = lines(text.out);
+      expect(all[all.length - 1]).toMatch(/^cache: \S/);
+      expect(all[all.length - 1]).toBe(`cache: ${note}`);
+      expect(all[all.length - 1]).not.toMatch(REUSED);
+    });
+  });
+
+  test("a note is the last line, after warnings", async () => {
+    await withDb(async (sql) => {
+      const drifted = ASTRO_ROOT_DE_ZH.replace(/\s*"zh-cn": \{[^}]*\},/, "");
+      const root = starlightProject({ [`${D}/a.md`]: page("A"), "astro.config.mjs": drifted });
+      expect((await go(sql, root, ["import"])).code).toBe(0);
+      writeFileSync(join(root, CACHE_FILE), "{ not json");
+      const all = lines((await go(sql, root, ["import"])).out);
+      const w = all.findIndex((l) => l.startsWith("warning:"));
+      expect(w).toBeGreaterThanOrEqual(0);
+      expect(w).toBeLessThan(all.length - 1);
+      expect(all[all.length - 1]).toMatch(/^cache: /);
+    });
+  });
+
+  test("a note is the last line, after the warnings and after the errors (spec 6.6)", async () => {
+    await withDb(async (sql) => {
+      const drifted = ASTRO_ROOT_DE_ZH.replace(/\s*"zh-cn": \{[^}]*\},/, "");
+      const root = starlightProject({
+        [`${D}/a.md`]: page("A"),
+        // A body and no title: it parses, and fails at apply time because a published page needs its title.
+        [`${D}/bad.md`]: "---\ndescription: nothing to call it\n---\nA body without a title\n",
+        "astro.config.mjs": drifted,
+      });
+      expect((await go(sql, root, ["import"])).code, "the page that errors makes the first import fail").not.toBe(0);
+      writeFileSync(join(root, CACHE_FILE), "{ not json");
+      const r = await go(sql, root, ["import"]);
+      const all = lines(r.out);
+      const w = all.findIndex((l) => l.startsWith("warning:"));
+      const e = all.findIndex((l) => l.startsWith("error:"));
+      const c = all.findIndex((l) => l.startsWith("cache:"));
+      expect(w, "a warning line").toBeGreaterThanOrEqual(0);
+      expect(e, "an error line").toBeGreaterThanOrEqual(0);
+      expect(all.filter((l) => l.startsWith("cache:")), "exactly one cache line, the note").toHaveLength(1);
+      expect(c, "the note comes after the error").toBeGreaterThan(e);
+      expect(c, "the note comes after the warning").toBeGreaterThan(w);
+      expect(c, "the note is the last line").toBe(all.length - 1);
+    });
+  });
+
+  test("--json carries starlight.cache with its five fields", async () => {
+    await withDb(async (sql) => {
+      const root = starlightProject({ [`${D}/a.md`]: page("A") });
+      const first = JSON.parse((await go(sql, root, ["import", "--json"])).out).data.starlight.cache;
+      expect(Object.keys(first).sort()).toEqual(["enabled", "hits", "misses", "note", "rebuilt"]);
+      expect(first).toMatchObject({ enabled: true, hits: 0, note: null });
+      const second = JSON.parse((await go(sql, root, ["import", "--json"])).out).data.starlight.cache;
+      expect(Object.keys(second).sort()).toEqual(["enabled", "hits", "misses", "note", "rebuilt"]);
+      expect(second.enabled).toBe(true);
+      expect(second.hits).toBeGreaterThan(0);
+      const off = JSON.parse((await go(sql, root, ["import", "--json", "--no-cache"])).out).data.starlight.cache;
+      expect(Object.keys(off).sort()).toEqual(["enabled", "hits", "misses", "note", "rebuilt"]);
+      expect(off).toEqual({ enabled: false, hits: 0, misses: 0, rebuilt: 0, note: null });
     });
   });
 });

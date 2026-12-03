@@ -155,6 +155,71 @@ describe("the licence guard of a Starlight import", () => {
     }
   });
 
+  describe("with the cache on", () => {
+    const cacheFile = (root: string): string => path.join(root, ".mogging", "cache", "import.json");
+    /** The cache file's bytes, inode and nanosecond mtime (an atomic rewrite with equal bytes changes the inode). */
+    const stamp = (root: string) => {
+      const st = fs.statSync(cacheFile(root), { bigint: true });
+      return { bytes: fs.readFileSync(cacheFile(root), "utf8"), ino: st.ino, mtimeNs: st.mtimeNs };
+    };
+    /** Imports a and b (English and German) with a valid licence and the cache on, then expires the licence. */
+    async function warm(sql: Sql): Promise<string> {
+      const root = project({});
+      for (const s of ["a", "b"]) {
+        put(root, `${s}.md`, page(s.toUpperCase(), `English ${s}`));
+        put(root, `de/${s}.md`, page(`${s}-de`, `Deutsch ${s}`));
+      }
+      const first = await importWith(sql, root, { cache: true });
+      expect(first.errors).toEqual([]);
+      expect(first.starlight!.cache).toEqual({ enabled: true, hits: 0, misses: 4, rebuilt: 0, note: null });
+      await sql`update migrations set applied_at = now() - interval '31 days'`;
+      return root;
+    }
+    const rowCounts = async (sql: Sql): Promise<string> => {
+      const [r] = await sql`select (select count(*)::int from documents) as d, (select count(*)::int from document_shared) as s,
+        (select count(*)::int from document_localized) as l`;
+      return `${r!["d"]}/${r!["s"]}/${r!["l"]}`;
+    };
+
+    it("a warm all-unchanged run succeeds after the licence expired and leaves the cache file as it was", async () => {
+      const saved = process.env.MOGGING_LICENSE_KEY;
+      delete process.env.MOGGING_LICENSE_KEY;
+      try {
+        await withTestDb(async (sql) => {
+          await migrate(sql);
+          const root = await warm(sql);
+          const before = stamp(root);
+          const again = await importWith(sql, root, { cache: true });
+          expect(again.errors).toEqual([]);
+          expect(new Set(again.files.map((f) => f.outcome))).toEqual(new Set(["unchanged"]));
+          expect(again.starlight!.cache).toEqual({ enabled: true, hits: 4, misses: 0, rebuilt: 0, note: null });
+          expect(stamp(root)).toEqual(before);
+        });
+      } finally {
+        if (saved !== undefined) process.env.MOGGING_LICENSE_KEY = saved;
+      }
+    });
+
+    it("a warm run with one changed file rejects with LicenceError, writes no row and leaves the cache file as it was", async () => {
+      const saved = process.env.MOGGING_LICENSE_KEY;
+      delete process.env.MOGGING_LICENSE_KEY;
+      try {
+        await withTestDb(async (sql) => {
+          await migrate(sql);
+          const root = await warm(sql);
+          const before = stamp(root);
+          const rows = await rowCounts(sql);
+          put(root, "b.md", page("B", "English b changed"));
+          await expect(importWith(sql, root, { cache: true })).rejects.toBeInstanceOf(LicenceError);
+          expect(await rowCounts(sql)).toBe(rows);
+          expect(stamp(root)).toEqual(before);
+        });
+      } finally {
+        if (saved !== undefined) process.env.MOGGING_LICENSE_KEY = saved;
+      }
+    });
+  });
+
   it("a one-off failure of the licence read costs one file, and the guard is retried by the next", async () => {
     const saved = process.env.MOGGING_LICENSE_KEY;
     delete process.env.MOGGING_LICENSE_KEY;

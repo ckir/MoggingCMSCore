@@ -38,6 +38,21 @@ export type StarlightImportOptions = {
    * statement runs.
    */
   concurrency?: number;
+  /**
+   * Reuse what earlier runs computed from unchanged source files (default `false`; spec 6.6). The cache file is
+   * `.mogging/cache/import.json` under `input.dir`, with a `.gitignore` beside it. The database is still read and
+   * compared on every run, and every value written comes from the file itself: the cache only ever decides that a
+   * file has nothing to do. Stored data always comes from the file's real bytes, but a deliberately forged cache entry
+   * can still make a file look unchanged and, through the English page's stored state, change whether a locale file is
+   * published (spec 6.8). A missing, unreadable or foreign cache is a cold run with a note, never an error.
+   * `StarlightImportDetails.cache` reports what was reused.
+   */
+  cache?: boolean;
+  /**
+   * With `cache`, also run the pipeline on every cache hit and compare each cached field with the file (default
+   * `false`; for tests and diagnostics). A difference makes that file an `error` outcome naming it.
+   */
+  cacheVerify?: boolean;
 };
 
 /**
@@ -68,6 +83,24 @@ export type SafetyStop = {
   command: string | null;
 };
 
+/** What the import cache did in one Starlight run (spec 6.6). */
+export type CacheDetails = {
+  /** Whether `StarlightImportOptions.cache` was on. */
+  enabled: boolean;
+  /**
+   * Loaded files whose cache entry was valid for their bytes. The loaded files are the source files and the locale files
+   * whose page has a live document; a readable locale file with no live document is never loaded, counted or cached,
+   * and a file that errors counts in neither `hits` nor `misses`.
+   */
+  hits: number;
+  /** Loaded files (see `hits`) with no valid entry, computed from their bytes. */
+  misses: number;
+  /** Hits whose values were recomputed from the file because the run needed them (`cacheVerify` is not counted). */
+  rebuilt: number;
+  /** `null`, or one line saying why the cache was not read or not written (two such lines joined with `"; "`). */
+  note: string | null;
+};
+
 /** What a Starlight run reports beyond the per-file lists. Paths are project-relative POSIX paths. */
 export type StarlightImportDetails = {
   dryRun: boolean;
@@ -81,6 +114,8 @@ export type StarlightImportDetails = {
   unsupported: string[];
   /** The write concurrency requested and the one used, and what limited it; present for a dry run too. */
   concurrency: ConcurrencyDetails;
+  /** What the import cache did; `{ enabled: false, hits: 0, misses: 0, rebuilt: 0, note: null }` when it was off. */
+  cache: CacheDetails;
 };
 
 /**

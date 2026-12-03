@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { describe, expect, test } from "vitest";
 import { migrate } from "@mogging/core";
+import type { CacheDetails } from "../../src/import.js";
 import { withTestDb } from "../db.js";
 import { ctxFor } from "./fixtures.js";
 import { runScenario } from "./endState.js";
@@ -45,4 +46,32 @@ describe("the Starlight import end state", () => {
       expect(actual).toEqual(golden.phases);
     });
   });
+
+  // The scenario re-imports one project root, so phases B and C run on the cache phase A wrote. Its 9 files (3 English
+  // pages, each with de and zh-cn) all go through the cache. A misses all 9. B changes only de/a.md (the miss) and
+  // rebuilds nothing: de/c.md is a pending DRAFT_HUMAN draft, but B does not publish. C changes only de/b.md (the miss)
+  // and publishes, so the two pending DRAFT_HUMAN drafts are rebuilt before they are decided: de/a.md (B's draft,
+  // published) and de/c.md (empty title, held back as incomplete). The English pages never change and never rebuild.
+  for (const extra of [{ cache: true }, { cache: true, cacheVerify: true }]) {
+    test(`with ${JSON.stringify(extra)} the three phases leave the same golden end state`, async () => {
+      await withTestDb(async (sql) => {
+        await migrate(sql);
+        const seen: Array<[string, CacheDetails]> = [];
+        const actual = await runScenario(sql, ctxFor(sql), extra, (name, r) => { seen.push([name, r.starlight!.cache]); });
+        const golden = JSON.parse(fs.readFileSync(goldenPath, "utf8")) as { generatedFromCommit: string; phases: unknown };
+        expect(actual).toEqual(golden.phases);
+        expect(seen).toEqual(expectedCache(actual.map((p) => p.name)));
+      });
+    });
+  }
 });
+
+/** The `details.cache` of each phase of the scenario with the cache on (see the comment above the cache arms). */
+function expectedCache(names: string[]): Array<[string, CacheDetails]> {
+  const [a, b, c] = names as [string, string, string];
+  return [
+    [a, { enabled: true, hits: 0, misses: 9, rebuilt: 0, note: null }],
+    [b, { enabled: true, hits: 8, misses: 1, rebuilt: 0, note: null }],
+    [c, { enabled: true, hits: 8, misses: 1, rebuilt: 2, note: null }],
+  ];
+}

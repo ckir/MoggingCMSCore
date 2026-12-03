@@ -34,10 +34,68 @@ function prepared(col: Collection, rec: Rec, drop: ReadonlySet<string>): Rec {
 }
 
 /**
- * The one comparison rule of spec 5.4: whether a locale file's localized values equal a stored version's. A
- * suppressible union value (a layout union's `value` field) that the file lacks or holds as `{}` is ignored on both
- * sides, and the root `mode` of every top-level richText value is set to `md` on both sides (the mode follows the
- * file extension, not the content). The records are compared by canonical hash and are never mutated.
+ * What the locale comparison needs from a file, so it can run without the file's values (spec 6.2, 6.3): the hash of
+ * the file's values as the comparison sees them, and the union value names the comparison ignores.
+ */
+export type LocalizedDigest = {
+  /** The canonical hash of the file's localized values after the `drop` fields are removed and every richText root mode is `md`. */
+  compareHash: string;
+  /** The sorted names of the suppressible union values the file lacks or holds as undefined, `null` or `{}`. */
+  dropNames: string[];
+};
+
+/**
+ * The digest of a locale file's localized values under the one comparison rule of spec 5.4. A suppressible union value
+ * (a layout union's `value` field) that the file lacks or holds as `{}` is ignored on both sides, and the root `mode` of
+ * every top-level richText value is set to `md` on both sides (the mode follows the file extension, not the content).
+ * When no name in the drop set is an own key of `file` and no top-level richText root has a mode other than `md`, the
+ * preparation changes nothing, so `compareHash` is `knownHash` when given, else `hashValue(file)`; otherwise it is the
+ * hash of the prepared copy and `knownHash` is ignored. The file is never mutated.
+ *
+ * @param layout the validated Starlight layout.
+ * @param col the collection the record belongs to.
+ * @param file the localized values parsed from the file, normalized and un-rebased to canonical form.
+ * @param knownHash `hashValue(file)` when the caller already has it (it is trusted, not checked).
+ * @returns the digest.
+ */
+export function localizedDigest(layout: StarlightLayout, col: Collection, file: Rec, knownHash?: string): LocalizedDigest {
+  const drop = new Set<string>();
+  for (const name of unionValues(layout)) {
+    if (!Object.hasOwn(file, name) || file[name] === undefined || file[name] === null || isEmptyObject(file[name])) {
+      drop.add(name);
+    }
+  }
+  const dropNames = [...drop].sort();
+  let changes = false;
+  for (const name of dropNames) if (Object.hasOwn(file, name)) changes = true;
+  if (!changes) {
+    for (const [k, v] of Object.entries(file)) {
+      const f = Object.hasOwn(col.fields, k) ? col.fields[k] : undefined;
+      if (f !== undefined && f.kind === "richText" && typeof v === "object" && v !== null && !Array.isArray(v)
+        && (v as Rec).type === "root" && (v as Rec).mode !== "md") {
+        changes = true;
+        break;
+      }
+    }
+  }
+  return { compareHash: changes ? hashValue(prepared(col, file, drop)) : knownHash ?? hashValue(file), dropNames };
+}
+
+/**
+ * Whether a file's digest equals a stored version's localized values under the comparison rule.
+ *
+ * @param col the collection the records belong to.
+ * @param digest the file's `localizedDigest`.
+ * @param version the localized values of a stored version, normalized.
+ * @returns `true` when the version, prepared with the digest's drop names, hashes to the digest's `compareHash`.
+ */
+export function sameLocalizedDigest(col: Collection, digest: LocalizedDigest, version: Rec): boolean {
+  return hashValue(prepared(col, version, new Set(digest.dropNames))) === digest.compareHash;
+}
+
+/**
+ * The comparison rule of spec 5.4: whether a locale file's localized values equal a stored version's. The records are
+ * compared by canonical hash and are never mutated. It is `localizedDigest` then `sameLocalizedDigest`.
  *
  * @param layout the validated Starlight layout.
  * @param col the collection the records belong to.
@@ -46,13 +104,24 @@ function prepared(col: Collection, rec: Rec, drop: ReadonlySet<string>): Rec {
  * @returns `true` when both records hash equally under the rule.
  */
 export function sameLocalized(layout: StarlightLayout, col: Collection, file: Rec, version: Rec): boolean {
-  const drop = new Set<string>();
-  for (const name of unionValues(layout)) {
-    if (!Object.hasOwn(file, name) || file[name] === undefined || file[name] === null || isEmptyObject(file[name])) {
-      drop.add(name);
-    }
-  }
-  return hashValue(prepared(col, file, drop)) === hashValue(prepared(col, version, drop));
+  return sameLocalizedDigest(col, localizedDigest(layout, col, file), version);
+}
+
+/**
+ * First classification pass from a digest: compares the file with the current published head, then the current draft head.
+ *
+ * @param col the collection the records belong to.
+ * @param digest the file's `localizedDigest`.
+ * @param heads the localized values of the (document, locale) published head and draft head, `null` when absent.
+ * @returns `"published"`, `"pending"`, or `null` when the file needs the earlier-version pass.
+ */
+export function classifyHeadsByDigest(
+  col: Collection, digest: LocalizedDigest,
+  heads: { published: Rec | null; draft: Rec | null },
+): "published" | "pending" | null {
+  if (heads.published !== null && sameLocalizedDigest(col, digest, heads.published)) return "published";
+  if (heads.draft !== null && sameLocalizedDigest(col, digest, heads.draft)) return "pending";
+  return null;
 }
 
 /**
@@ -68,9 +137,7 @@ export function classifyHeads(
   layout: StarlightLayout, col: Collection, file: Rec,
   heads: { published: Rec | null; draft: Rec | null },
 ): "published" | "pending" | null {
-  if (heads.published !== null && sameLocalized(layout, col, file, heads.published)) return "published";
-  if (heads.draft !== null && sameLocalized(layout, col, file, heads.draft)) return "pending";
-  return null;
+  return classifyHeadsByDigest(col, localizedDigest(layout, col, file), heads);
 }
 
 /**

@@ -29,12 +29,15 @@ export type EndStateScope = {
 /** The stored end state of the `docs` collection: documents sorted by slug, scopes by scope then version. */
 export type EndState = { documents: Array<{ slug: string; createdBy: string; scopes: EndStateScope[] }> };
 
-/** An `ImportReport` with ids removed, files, warnings and errors sorted by path, and `starlight.concurrency` left out. */
+/**
+ * An `ImportReport` with ids removed, files, warnings and errors sorted by path, and `starlight.concurrency` and
+ * `starlight.cache` left out (neither changes what the run stores).
+ */
 export type NormalizedReport = {
   files: Array<{ file: string; outcome: string; published: boolean }>;
   warnings: Array<{ file: string; message: string }>;
   errors: Array<{ file: string; message: string }>;
-  starlight?: Omit<NonNullable<ImportReport["starlight"]>, "concurrency">;
+  starlight?: Omit<NonNullable<ImportReport["starlight"]>, "concurrency" | "cache">;
 };
 
 /**
@@ -98,7 +101,8 @@ export async function dumpEndState(sql: Sql): Promise<EndState> {
  * Strips the ids and ordering noise from an import report.
  *
  * @param r - The report of one `importFolder` run.
- * @returns The report with `docId` removed, files, warnings and errors sorted by path, and `starlight.concurrency` dropped.
+ * @returns The report with `docId` removed, files, warnings and errors sorted by path, and `starlight.concurrency` and
+ *   `starlight.cache` dropped.
  */
 export function normalizeReport(r: ImportReport): NormalizedReport {
   const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -109,7 +113,7 @@ export function normalizeReport(r: ImportReport): NormalizedReport {
     errors: byFile(r.errors).map((m) => ({ file: m.file, message: m.message })),
   };
   if (r.starlight) {
-    const { concurrency: _omitted, ...rest } = r.starlight as ImportReport["starlight"] & { concurrency?: unknown };
+    const { concurrency: _concurrency, cache: _cache, ...rest } = r.starlight as NonNullable<ImportReport["starlight"]>;
     out.starlight = rest;
   }
   return out;
@@ -133,14 +137,16 @@ function put(root: string, rel: string, text: string): void {
  * @param sql - Connection on a migrated test schema.
  * @param ctx - Write context over `sql`.
  * @param extra - Extra Starlight options merged over the layout for every phase.
+ * @param onReport - Called after each phase with the phase's name and its raw (not normalized) report.
  * @returns One entry per phase, with its normalized report and the end state after it.
  */
 export async function runScenario(
-  sql: Sql, ctx: Ctx, extra: Partial<StarlightImportOptions> = {},
+  sql: Sql, ctx: Ctx, extra: Partial<StarlightImportOptions> = {}, onReport?: (name: string, r: ImportReport) => void,
 ): Promise<Array<{ name: string; report: NormalizedReport; state: EndState }>> {
   const root = project({});
   const phase = async (name: string, publish: boolean) => {
     const report = await importFolder(ctx, { dir: root, publish, starlight: { layout, ...extra } });
+    onReport?.(name, report);
     return { name, report: normalizeReport(report), state: await dumpEndState(sql) };
   };
   const out: Array<{ name: string; report: NormalizedReport; state: EndState }> = [];

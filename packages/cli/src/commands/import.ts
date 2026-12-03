@@ -10,10 +10,10 @@ import type { CommandResult, CommandSpec, Flags } from "../types.js";
 const SUCCEEDED = new Set(["created", "updated", "unchanged"]);
 
 const USAGE =
-  "mogging import [<dir>] [--publish] [--prune] [--accept-new-and-gone] [--restore <file>]... [--dry-run] [--concurrency <n>] [--json] [--config <path>] [--database-url <url>]";
+  "mogging import [<dir>] [--publish] [--prune] [--accept-new-and-gone] [--restore <file>]... [--dry-run] [--concurrency <n>] [--no-cache] [--json] [--config <path>] [--database-url <url>]";
 
 /** The Starlight-only flags, in the order a generic project is told about them. */
-const STARLIGHT_FLAGS = ["prune", "accept-new-and-gone", "restore", "dry-run", "concurrency"] as const;
+const STARLIGHT_FLAGS = ["prune", "accept-new-and-gone", "restore", "dry-run", "concurrency", "no-cache"] as const;
 
 /** The `--restore` values as given, or `[]` when the flag was not used. */
 function restoreValues(flags: Flags): string[] {
@@ -84,6 +84,10 @@ function starlightLines(report: ImportReport): string[] {
   if (c !== undefined && c.effective < c.requested) {
     lines.push(`concurrency: ${c.effective} of ${c.requested} (${clampReason(c)})`);
   }
+  const cache = details?.cache;
+  if (cache !== undefined && cache.enabled && cache.hits > 0) {
+    lines.push(`cache: ${cache.hits} of ${cache.hits + cache.misses} files reused`);
+  }
   for (const f of report.files) lines.push(`${f.outcome} ${f.file}`);
   for (const slug of details?.pruned ?? []) lines.push(`pruned ${slug}`);
   const stop = details?.stop ?? null;
@@ -102,13 +106,14 @@ function starlightLines(report: ImportReport): string[] {
   for (const file of details?.behind ?? []) lines.push(`behind ${file}`);
   for (const w of report.warnings) lines.push(`warning: ${w.file}: ${w.message}`);
   for (const e of report.errors) lines.push(`error: ${e.file}: ${e.message}`);
+  if (cache?.note != null) lines.push(`cache: ${cache.note}`);
   return lines;
 }
 
 /**
  * `mogging import`: the generic `<locale>/<collection>/<slug>.md` folder import, or, in a project whose config
  * exports `starlight`, the Starlight import of the docs folder (spec 5.2 to 5.6) with `--prune`,
- * `--accept-new-and-gone`, `--restore` and `--dry-run`.
+ * `--accept-new-and-gone`, `--restore`, `--dry-run` and `--no-cache` (the parse cache is on by default).
  */
 export const importSpec: CommandSpec = {
   name: "import",
@@ -121,6 +126,7 @@ export const importSpec: CommandSpec = {
     restore: { type: "string", multiple: true },
     "dry-run": { type: "boolean" },
     concurrency: { type: "string" },
+    "no-cache": { type: "boolean" },
   },
   project: "full",
   arity: [0, 1],
@@ -165,6 +171,7 @@ export const importSpec: CommandSpec = {
           restore: restorePaths(env.flags, root, env.deps.cwd),
           dryRun: env.flags["dry-run"] === true,
           concurrency: concurrencyFlag(env.flags) ?? DEFAULT_CONCURRENCY,
+          cache: env.flags["no-cache"] !== true,
         },
       });
       // The astro.config drift warnings come first, and ride in `data.warnings` so `--json` carries them.
