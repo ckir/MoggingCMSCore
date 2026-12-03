@@ -1234,20 +1234,20 @@ describe("the Starlight import cache: a forged English entry does not steer a lo
    */
   async function scenario(
     cache: boolean, prep: (run: (publish: boolean) => Promise<ImportReport>, root: string) => Promise<void>, finalEnglish: string,
-    locale = "de", dir = "de", publish = true,
+    locale = "de", dir = "de", publish = true, restore: string[] = [],
   ): Promise<{ seen: Seen; end: EndState; report: ImportReport; root: string; next: () => Promise<EndState> }> {
     let out: Awaited<ReturnType<typeof scenario>> | null = null;
     await withTestDb(async (sql) => {
       await migrate(sql);
       const ctx = ctxFor(sql);
       const root = project({});
-      const run = (publish: boolean): Promise<ImportReport> =>
-        importFolder(ctx, { dir: root, publish, starlight: { layout, ...(cache ? { cache: true } : {}) } });
+      const run = (publish: boolean, restoring: string[] = []): Promise<ImportReport> =>
+        importFolder(ctx, { dir: root, publish, starlight: { layout, ...(restoring.length > 0 ? { restore: restoring } : {}), ...(cache ? { cache: true } : {}) } });
       seed(root);
       await prep(run, root);
       if (cache) plantEnglish(root, finalEnglish);
       else put(root, "a.md", finalEnglish);
-      const report = await run(publish);
+      const report = await run(publish, restore);
       const de = (await docOf(ctx, "a")).locales[locale]!;
       const seen: Seen = {
         published: de.published !== null && de.draft === null, draft: de.draft !== null,
@@ -1334,6 +1334,53 @@ describe("the Starlight import cache: a forged English entry does not steer a lo
     // English says draft: true as well, so the file's flag holds nothing back: it is published although the run does not publish.
     expect(off.seen).toMatchObject({ published: true, draft: false });
     expect(on.seen).toEqual(off.seen);
+    expectForged(on.report, 1);
+  });
+
+  // A locale file that cannot publish never rebuilds the English page itself, but when a sibling of the same page does
+  // (and heals the entry), it reads the page the sibling rebuilt: its follows-English and locale-draft warnings are the
+  // cache-off ones whatever order the two files are visited in.
+  for (const [label, pend, other] of [
+    ["after", { locale: "de", dir: "de" }, { dir: "zh-cn", title: "a-zh" }],
+    ["before", { locale: "zh-CN", dir: "zh-cn" }, { dir: "de", title: "a-de" }],
+  ] as const) {
+    test(`a sibling that cannot publish reads the English page the publishing sibling rebuilt (visited ${label} it)`, async () => {
+      const prep = async (run: (p: boolean) => Promise<ImportReport>, root: string): Promise<void> => {
+        await run(true);
+        // `pend` is saved as a human draft (not published); `other` is a published translation whose file says draft: true.
+        put(root, `${pend.dir}/a.md`, page("a-pending", "Pending a"));
+        await run(false);
+        put(root, `${other.dir}/a.md`, page(other.title, `${other.dir === "de" ? "Deutsch" : "Chinese"} a`, "draft: true\n"));
+      };
+      // English really says draft: true, so the sibling's flag follows English and there is nothing to warn about.
+      const edited = page("A", "English a", "draft: true\n");
+      const off = await scenario(false, prep, edited, pend.locale, pend.dir);
+      const on = await scenario(true, prep, edited, pend.locale, pend.dir);
+      expect(off.seen).toMatchObject({ published: true, draft: false });
+      expect(warningsOf(off.report, `${other.dir}/a.md`), "no draft warning with the cache off").toEqual([]);
+      expectForged(on.report, 2);
+      expect(on.seen).toEqual(off.seen);
+      expect(warningsOf(on.report, `${other.dir}/a.md`)).toEqual(warningsOf(off.report, `${other.dir}/a.md`));
+    });
+  }
+
+  test("a forged English entry does not keep a restored behind file unpublished", async () => {
+    const prep = async (run: (p: boolean) => Promise<ImportReport>, root: string): Promise<void> => {
+      await run(true);
+      put(root, "de/a.md", page("a-de-2", "Deutsch a"));
+      await run(true);
+      // The old export of the German file (with a draft flag) is behind the newer published translation.
+      put(root, "de/a.md", page("a-de", "Deutsch a", "draft: true\n"));
+    };
+    const edited = page("A", "English a", "draft: true\n");
+    const restore = [`${D}/de/a.md`];
+    const off = await scenario(false, prep, edited, "de", "de", true, restore);
+    const on = await scenario(true, prep, edited, "de", "de", true, restore);
+    // English really says draft: true, so the restored file's flag holds nothing back: it is published again.
+    expect(off.seen).toMatchObject({ published: true, draft: false, outcome: "updated" });
+    expect(on.seen).toEqual(off.seen);
+    // The German file's bytes changed since the last run, so it is a miss (its digest comes from its real values): only the
+    // English page counts as rebuilt.
     expectForged(on.report, 1);
   });
 });
