@@ -45,7 +45,7 @@ function stamp(root: string): { bytes: string; ino: bigint; mtimeNs: bigint } {
   return { bytes: fs.readFileSync(cacheFile(root), "utf8"), ino: st.ino, mtimeNs: st.mtimeNs };
 }
 
-type CacheDoc = { format: number; context: string; entries: Record<string, { file: Record<string, unknown> }> };
+type CacheDoc = { format: number; context: string; entries: Record<string, { ext?: string; file: Record<string, unknown> }> };
 
 const readDoc = (root: string): CacheDoc => JSON.parse(fs.readFileSync(cacheFile(root), "utf8")) as CacheDoc;
 
@@ -476,6 +476,62 @@ describe("the Starlight import cache (source pages)", () => {
     expect(cacheOf(on[0]!)).toEqual(counts(0, 10, 0));
     // The errored page is dropped from every count: no hit, no miss and, being excluded as a whole, no rebuild.
     expect(cacheOf(on[1]!)).toEqual(counts(9, 0, 0));
+  });
+
+  const MDX_PAGE = (title: string, word: string): string =>
+    `---\ntitle: ${title}\n---\nimport Card from "../../components/Card.astro";\n\n<Card title="Hello">${word}</Card>\n\nText after.\n`;
+
+  test("an .mdx source page and an .mdx locale file equal cache off when cold, warm and edited, and are cached as .mdx", async () => {
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      put(arm.root, "m.mdx", MDX_PAGE("M", "inside"));
+      put(arm.root, "de/m.mdx", MDX_PAGE("M-de", "innen"));
+      const first = await arm.run({}, true);
+      expect(first.errors).toEqual([]);
+      if (arm.cache) {
+        const entries = readDoc(arm.root).entries;
+        expect(entries[`${D}/m.mdx`]!.ext).toBe(".mdx");
+        expect(entries[`${D}/de/m.mdx`]!.ext).toBe(".mdx");
+        expect(entries[`${D}/a.md`]!.ext).toBe(".md");
+      }
+      const second = await arm.run({}, true);
+      expect(second.errors).toEqual([]);
+      put(arm.root, "m.mdx", MDX_PAGE("M", "changed"));
+      const third = await arm.run({}, true);
+      expect(third.errors).toEqual([]);
+    });
+    expect(on.map(cacheOf)).toEqual([counts(0, 11, 0), counts(11, 0, 0), counts(10, 1, 0)]);
+  });
+
+  // A locale file's front matter may carry keys its field does not declare: they are dropped with a warning (D5), and
+  // the warning comes from the cached entry on a hit, so a warm run must repeat it, in the order of a run without the cache.
+  const WARN_EXTRA = "sidebar:\n  badge:\n    text: Neu\n    colour: red\n";
+
+  test("the split warnings of locale files are repeated, in raw order, on a warm run (hits) as on a cold one", async () => {
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      put(arm.root, "de/a.md", page("a-de", "Deutsch a", WARN_EXTRA));
+      put(arm.root, "zh-cn/c.md", page("c-zh", "Chinese c", WARN_EXTRA));
+      put(arm.root, "de/orphan.md", page("orphan", "no english page"));
+      const first = await arm.run({}, true);
+      const second = await arm.run({}, true);
+      expect(first.warnings.length, "the scenario must produce warnings").toBeGreaterThanOrEqual(3);
+      expect(second.warnings).toEqual(first.warnings);
+    });
+    // The orphan file has no English page, so it is never loaded: the nine seeded files are the hits.
+    expect(cacheOf(on[1]!)).toEqual(counts(9, 0, 0));
+  });
+
+  test("the split warnings of source pages are repeated on a warm run (hits) as on a cold one", async () => {
+    const on = await twin(async (arm) => {
+      seed(arm.root);
+      put(arm.root, "w.md", page("W", "A source page", WARN_EXTRA));
+      const first = await arm.run({}, true);
+      const second = await arm.run({}, true);
+      expect(first.warnings.map((w) => w.file)).toContain(`${D}/w.md`);
+      expect(second.warnings).toEqual(first.warnings);
+    });
+    expect(cacheOf(on[1]!)).toMatchObject({ misses: 0, rebuilt: 0 });
   });
 
   test("prune on a warm cache equals cache off", async () => {

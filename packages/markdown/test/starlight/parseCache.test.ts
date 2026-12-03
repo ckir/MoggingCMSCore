@@ -228,6 +228,14 @@ describe("readCache validation: the whole cache is discarded with a note", () =>
     expectDiscarded(root(), withSharedText('{"a":[1,{"__proto__":{"x":1}}]}'));
     expectDiscarded(root(), withSharedText('{"a":[[{"__proto__":null}]]}'));
   });
+  test("an entry whose path key is the empty string discards the whole file", () => {
+    const r = root();
+    const doc = validDoc();
+    doc.entries[""] = doc.entries["src/content/docs/a.md"];
+    expectDiscarded(r, JSON.stringify(doc));
+    expect(readCache(r, CTX).note).toMatch(/empty path/);
+  });
+
   test("shared holding a lone surrogate, as a value, a key, in an array or at depth", () => {
     for (const bad of ['"\\ud800"', '{"a":"x\\udc00y"}', '{"\\ud800":1}', '{"a":["ok","\\udbff"]}', '{"a":{"b":{"c":"\\ude00"}}}']) {
       expectDiscarded(root(), withSharedText(bad));
