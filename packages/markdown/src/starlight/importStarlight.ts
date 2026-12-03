@@ -769,6 +769,16 @@ async function planLocales(
   const items: LocaleItem[] = [];
   const behind: string[] = [];
   const unionValues = layout.entries.flatMap((e) => (e.kind === "union" ? [e.value] : []));
+  // A locale file can be PUBLISHED when it is `hand work` on day one or with `publish`, or `pending` with `publish` over a
+  // `DRAFT_HUMAN` draft. Its decisions (the draft rule and the completeness check) read its English page, so that page
+  // is rebuilt first, once, before any file reads it. A save that stays a draft never rebuilds the English page.
+  const canPublish = (c: Cand): boolean => {
+    const first = classes.get(c);
+    const cls = restore.has(c.file.path) && first === "behind" ? "hand work" : first;
+    return (cls === "hand work" && (!hasRows(c) || input.publish === true))
+      || (cls === "pending" && input.publish === true && c.record?.locales[c.file.locale]?.draft?.state === "DRAFT_HUMAN");
+  };
+  for (const c of cands) if (canPublish(c)) solid(c.page);
   for (const c of cands) {
     const f = c.file;
     const pair = c.record?.locales[f.locale];
@@ -781,12 +791,10 @@ async function planLocales(
     if (restored && cls === "behind") cls = "hand work";
     if (cls === "behind") behind.push(f.path);
 
-    // The English page the decisions below read: its real values whenever this file can be PUBLISHED (the draft rule and
-    // the completeness check read the page, and nothing else does a write depend on), else whatever the source pass has
-    // (cached values still serve the reports, spec 6.8). A save that stays a draft never rebuilds the English page.
-    const canPublish = (cls === "hand work" && (!hasRows(c) || input.publish === true))
-      || (cls === "pending" && input.publish === true && pair?.draft?.state === "DRAFT_HUMAN");
-    const page = canPublish ? solid(c.page) : c.page;
+    // The English page the decisions below read: the real one when any locale file of its page can be PUBLISHED (the
+    // pre-pass above rebuilt it, so every sibling reads the same values whatever order the files are visited in), else
+    // whatever the source pass has (cached values still serve the reports, spec 6.8).
+    const page = c.page === null ? null : solidPages.get(c.page) ?? c.page;
 
     // (5) the follows-English report.
     const english = page?.shared ?? c.record?.shared.published?.data ?? {};
