@@ -1219,6 +1219,16 @@ describe("the Starlight import cache: a forged English entry does not steer a lo
   }
 
   /**
+   * The forged English entry really took the cached fast path (a.md is `unchanged` although its bytes changed: a
+   * test whose forgery missed would pass with nothing to prove), and exactly `rebuilt` files were rebuilt: the locale
+   * file that is decided from its content, when it is a hit, and the English page `a` that the publish decision reads.
+   */
+  function expectForged(report: ImportReport, rebuilt: number): void {
+    expect(outcomes(report)["a.md"], "the forged English entry was taken as a hit").toBe("unchanged");
+    expect(cacheOf(report).rebuilt, "the English page was rebuilt for the decision").toBe(rebuilt);
+  }
+
+  /**
    * Runs `prep`, then the final import (with `publish`) with `finalEnglish` as English `a.md` (planted as a forged entry
    * on the cache arm), and reports what the `locale` file (in folder `dir`) of page `a` ended up as.
    */
@@ -1264,7 +1274,7 @@ describe("the Starlight import cache: a forged English entry does not steer a lo
     // English now says draft: true as well, so the locale flag no longer holds the translation back: it is published.
     expect(off.seen).toMatchObject({ published: true, draft: false });
     expect(on.seen).toEqual(off.seen);
-    expect(cacheOf(on.report).rebuilt, "the forged English page was rebuilt").toBeGreaterThanOrEqual(1);
+    expectForged(on.report, 2);
     expect((on as unknown as { later: EndState }).later, "the healed entry lets the English edit through").toEqual(
       (off as unknown as { later: EndState }).later,
     );
@@ -1285,6 +1295,7 @@ describe("the Starlight import cache: a forged English entry does not steer a lo
     // English really says draft: false again, so the locale file's draft: true holds the translation back.
     expect(off.seen).toMatchObject({ published: false, draft: true });
     expect(on.seen).toEqual(off.seen);
+    expectForged(on.report, 2);
     expect((on as unknown as { later: EndState }).later, "the healed entry lets the English edit through").toEqual(
       (off as unknown as { later: EndState }).later,
     );
@@ -1304,6 +1315,7 @@ describe("the Starlight import cache: a forged English entry does not steer a lo
     expect(off.seen).toMatchObject({ published: false, draft: true });
     expect(off.seen.warnings.join("\n")).toMatch(/incomplete translation \(missing body\)/);
     expect(on.seen).toEqual(off.seen);
+    expectForged(on.report, 1);
     expect((on as unknown as { later: EndState }).later, "the healed entry lets the English edit through").toEqual(
       (off as unknown as { later: EndState }).later,
     );
@@ -1322,5 +1334,6 @@ describe("the Starlight import cache: a forged English entry does not steer a lo
     // English says draft: true as well, so the file's flag holds nothing back: it is published although the run does not publish.
     expect(off.seen).toMatchObject({ published: true, draft: false });
     expect(on.seen).toEqual(off.seen);
+    expectForged(on.report, 1);
   });
 });

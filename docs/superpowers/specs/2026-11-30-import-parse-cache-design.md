@@ -215,8 +215,10 @@ What a deliberately forged entry can and cannot do:
   `publish`, a `pending` file with `publish` over a `DRAFT_HUMAN` draft) reads the English page through its real values:
   `planLocales` rebuilds the page with `real()` first (once per page; a forged entry is healed and rewritten), so the
   decision is the cache-off one. A save that stays a draft never needs the page and does not rebuild it. The English page's
-  OWN import is not redone, so the omission above remains: a forged English entry can still make the page's edit wait for
-  the next run (the healed entry lets it through then).
+  OWN import is not redone, so the omission above remains and has no time limit of its own: a forged English entry keeps the
+  page's edit out of the database until something rebuilds the page (a locale file of that page that can publish, which also
+  heals the entry), its bytes change, or the cache is deleted or bypassed with `--no-cache` (measured: three runs on a page
+  with no locale file stayed `unchanged` while a cache-off run updates it at once).
 - A malformed entry (a wrong type, a `slug` or `__proto__` key in `shared`, or a string with a lone UTF-16 surrogate in
   `shared`) discards the whole cache with a one-line note (6.2).
 
