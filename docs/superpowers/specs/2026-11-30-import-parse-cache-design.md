@@ -27,7 +27,9 @@ Goals (the bars are measured by the controller, section 7)
 - G2 a 1%-changed re-import at least 8x faster, and within 5 s of the unchanged one;
 - G3 a first import at most 5% slower; a 1-page project at most 10 ms slower in a warm process and at most 100 ms slower as
   a cold CLI process (the behaviour fingerprint, 6.3, costs about 70 ms cold: measured by agy at 68 to 85 ms); peak RSS of a
-  warm unchanged run at least 250 MB below the baseline's;
+  warm unchanged run at least 250 MB below the baseline's. The cold bound was later ACCEPTED as measured by the owner
+  (2026-12-03, `TODO.md`: in-process +57 to +70 ms median, up to +110 to +150 ms in one earlier process measurement): it is
+  a reported figure, not a gate, and the probe is kept;
 - G4 the report, the stored data and the licence behaviour are byte-identical with the cache on, off, cold and warm.
 
 Non-goals (tracked in `TODO.md`): worker threads for cold parsing; the same cache in `exportStarlight`; the generic
