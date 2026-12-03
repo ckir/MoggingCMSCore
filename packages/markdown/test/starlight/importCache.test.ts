@@ -840,9 +840,9 @@ describe("the Starlight import cache (locale files)", () => {
         counts(9, 0, 0),
         // without publish: de/a is pending with nothing to publish, de/b published, de/c pending (APPROVED)
         counts(9, 0, 0),
-        // with publish: only de/a (pending, DRAFT_HUMAN, publish) needs its content; its English page is unchanged and
-        // is not rebuilt for the completeness check
-        counts(9, 0, 1),
+        // with publish: only de/a (pending, DRAFT_HUMAN, publish) needs its content, and so does its English page `a`
+        // (the draft rule and the completeness check read it, spec 6.8): rebuilt, though unchanged
+        counts(9, 0, 2),
         // de/a is published now; de/c is pending APPROVED, which the import never publishes
         counts(9, 0, 0),
       ]);
@@ -925,8 +925,8 @@ describe("the Starlight import cache (locale files)", () => {
       expect(on.map(cacheOf)).toEqual([
         counts(0, 9, 0),
         counts(8, 1, 0),
-        // de/a is pending (DRAFT_HUMAN) and the run publishes: rebuilt
-        counts(9, 0, 1),
+        // de/a is pending (DRAFT_HUMAN) and the run publishes: rebuilt, with its English page
+        counts(9, 0, 2),
         counts(8, 1, 0),
         // behind: the digest matches neither head, so the earlier-version pass needs its content
         counts(9, 0, 1),
@@ -1013,7 +1013,7 @@ describe("the Starlight import cache (locale files)", () => {
       expect(de.draft).toBeNull();
       if (arm.cache) expect(stamp(arm.root).bytes, "the healed entry is written back").toBe(pristine);
     });
-    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 1, 0), counts(9, 0, 1)]);
+    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 1, 0), counts(9, 0, 2)]);
   });
 });
 
@@ -1084,7 +1084,8 @@ describe("the Starlight import cache (locale files): the rebuild rules", () => {
       expect(de.draft).toMatchObject({ state: "DRAFT_HUMAN" });
       if (arm.cache) expect(stamp(arm.root).bytes, "the healed entry is written back").toBe(pristine);
     });
-    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(9, 0, 1)]);
+    // The second run publishes the pending de/a: the file and its English page are rebuilt.
+    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(9, 0, 2)]);
   });
 
   test("a locale file that errors at apply time is not cached and counts in neither hits nor misses", async () => {
@@ -1103,7 +1104,8 @@ describe("the Starlight import cache (locale files): the rebuild rules", () => {
       expect(second.errors).toEqual(first.errors);
       if (before !== null) expect(stamp(arm.root), "nothing changed: not rewritten").toEqual(before);
     });
-    expect(on.map(cacheOf)).toEqual([counts(0, 8, 0), counts(8, 0, 0)]);
+    // The second run publishes de/b (a hand-work file), so its English page `b` is rebuilt; the erroring file is not counted.
+    expect(on.map(cacheOf)).toEqual([counts(0, 8, 0), counts(8, 0, 1)]);
   });
 
   test("a cached locale file edited into a state that errors at apply time is dropped from the cache and from the counts", async () => {
@@ -1117,7 +1119,8 @@ describe("the Starlight import cache (locale files): the rebuild rules", () => {
       expect(outcomes(second)["de/b.md"]).toBe("error");
       if (arm.cache) expect(Object.keys(readDoc(arm.root).entries)).toEqual(ALL.filter((p) => p !== `${D}/de/b.md`));
     });
-    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 0, 0)]);
+    // The edited de/b is a hand-work file the run publishes: its English page `b` is rebuilt; the erroring file is not counted.
+    expect(on.map(cacheOf)).toEqual([counts(0, 9, 0), counts(8, 0, 1)]);
   });
 
   test("a locale file with a front-matter error keeps its error, has no entry and counts in neither hits nor misses", async () => {
@@ -1192,5 +1195,145 @@ describe("the Starlight import cache (locale files): the rebuild rules", () => {
         });
       });
     }
+  });
+});
+
+/**
+ * The English page's cached state must not steer a locale file's publish decision (spec 6.8, hardened). A forged
+ * entry for an English page can still make that page look unchanged (the omission is accepted), but every locale
+ * decision that can write reads the page's real values, so the decision is the cache-off one. Each scenario edits an
+ * English page, then plants an entry valid for the new bytes whose values are the page's OLD ones (equal to the
+ * database), which sends the page down the cached fast path.
+ */
+describe("the Starlight import cache: a forged English entry does not steer a locale publish decision", () => {
+  /** What the locale file of page `a` ended up as. */
+  type Seen = { published: boolean; draft: boolean; outcome: string; warnings: string[] };
+
+  /** Writes `text` as English `a.md` and plants an entry for its bytes holding the values the cache has for `a.md` now. */
+  function plantEnglish(root: string, text: string): void {
+    const doc = readDoc(root);
+    const entry = doc.entries[`${D}/a.md`]!;
+    put(root, "a.md", text);
+    (entry as unknown as { sha256: string }).sha256 = createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+    fs.writeFileSync(cacheFile(root), `${JSON.stringify(doc)}\n`);
+  }
+
+  /**
+   * The forged English entry really took the cached fast path (a.md is `unchanged` although its bytes changed: a
+   * test whose forgery missed would pass with nothing to prove), and exactly `rebuilt` files were rebuilt: the locale
+   * file that is decided from its content, when it is a hit, and the English page `a` that the publish decision reads.
+   */
+  function expectForged(report: ImportReport, rebuilt: number): void {
+    expect(outcomes(report)["a.md"], "the forged English entry was taken as a hit").toBe("unchanged");
+    expect(cacheOf(report).rebuilt, "the English page was rebuilt for the decision").toBe(rebuilt);
+  }
+
+  /**
+   * Runs `prep`, then the final import (with `publish`) with `finalEnglish` as English `a.md` (planted as a forged entry
+   * on the cache arm), and reports what the `locale` file (in folder `dir`) of page `a` ended up as.
+   */
+  async function scenario(
+    cache: boolean, prep: (run: (publish: boolean) => Promise<ImportReport>, root: string) => Promise<void>, finalEnglish: string,
+    locale = "de", dir = "de", publish = true,
+  ): Promise<{ seen: Seen; end: EndState; report: ImportReport; root: string; next: () => Promise<EndState> }> {
+    let out: Awaited<ReturnType<typeof scenario>> | null = null;
+    await withTestDb(async (sql) => {
+      await migrate(sql);
+      const ctx = ctxFor(sql);
+      const root = project({});
+      const run = (publish: boolean): Promise<ImportReport> =>
+        importFolder(ctx, { dir: root, publish, starlight: { layout, ...(cache ? { cache: true } : {}) } });
+      seed(root);
+      await prep(run, root);
+      if (cache) plantEnglish(root, finalEnglish);
+      else put(root, "a.md", finalEnglish);
+      const report = await run(publish);
+      const de = (await docOf(ctx, "a")).locales[locale]!;
+      const seen: Seen = {
+        published: de.published !== null && de.draft === null, draft: de.draft !== null,
+        outcome: outcomes(report)[`${dir}/a.md`]!, warnings: warningsOf(report, `${dir}/a.md`),
+      };
+      const end = await dumpEndState(sql);
+      // One more run: a healed entry lets the English edit through, so the two arms converge.
+      out = { seen, end, report, root, next: async () => { await run(true); return dumpEndState(sql); } };
+      (out as { later?: EndState }).later = await out.next();
+    });
+    return out!;
+  }
+
+  test("a forged draft: false on an English page that really says draft: true does not keep a locale draft unpublished", async () => {
+    const prep = async (run: (p: boolean) => Promise<ImportReport>, root: string): Promise<void> => {
+      await run(true);
+      // English says draft: false, so an edited locale file saying draft: true is kept as an unpublished draft.
+      put(root, "de/a.md", page("a-de-2", "Deutsch a", "draft: true\n"));
+      await run(true);
+    };
+    const edited = page("A", "English a", "draft: true\n");
+    const off = await scenario(false, prep, edited);
+    const on = await scenario(true, prep, edited);
+    // English now says draft: true as well, so the locale flag no longer holds the translation back: it is published.
+    expect(off.seen).toMatchObject({ published: true, draft: false });
+    expect(on.seen).toEqual(off.seen);
+    expectForged(on.report, 2);
+    expect((on as unknown as { later: EndState }).later, "the healed entry lets the English edit through").toEqual(
+      (off as unknown as { later: EndState }).later,
+    );
+  });
+
+  test("a forged draft: true on an English page that really says draft: false does not publish a locale draft", async () => {
+    const prep = async (run: (p: boolean) => Promise<ImportReport>, root: string): Promise<void> => {
+      await run(true);
+      put(root, "a.md", page("A", "English a", "draft: true\n"));
+      await run(true);
+      // English says draft: true in the database, and the locale file is saved (not published) as a human draft.
+      put(root, "de/a.md", page("a-de-2", "Deutsch a", "draft: true\n"));
+      await run(false);
+    };
+    const edited = page("A", "English a");
+    const off = await scenario(false, prep, edited);
+    const on = await scenario(true, prep, edited);
+    // English really says draft: false again, so the locale file's draft: true holds the translation back.
+    expect(off.seen).toMatchObject({ published: false, draft: true });
+    expect(on.seen).toEqual(off.seen);
+    expectForged(on.report, 2);
+    expect((on as unknown as { later: EndState }).later, "the healed entry lets the English edit through").toEqual(
+      (off as unknown as { later: EndState }).later,
+    );
+  });
+
+  test("a forged English entry without the body the page really has does not publish an incomplete translation", async () => {
+    const prep = async (run: (p: boolean) => Promise<ImportReport>, root: string): Promise<void> => {
+      // English `a` has no body and neither has the German file, so it is complete.
+      put(root, "a.md", page("A", ""));
+      await run(true);
+      put(root, "de/a.md", page("a-de-2", ""));
+    };
+    // English `a` really gets a body, which the edited German file lacks: the translation is incomplete.
+    const edited = page("A", "English a");
+    const off = await scenario(false, prep, edited);
+    const on = await scenario(true, prep, edited);
+    expect(off.seen).toMatchObject({ published: false, draft: true });
+    expect(off.seen.warnings.join("\n")).toMatch(/incomplete translation \(missing body\)/);
+    expect(on.seen).toEqual(off.seen);
+    expectForged(on.report, 1);
+    expect((on as unknown as { later: EndState }).later, "the healed entry lets the English edit through").toEqual(
+      (off as unknown as { later: EndState }).later,
+    );
+  });
+
+  test("a forged English entry does not keep a day-one locale file unpublished, with or without publish", async () => {
+    const prep = async (run: (p: boolean) => Promise<ImportReport>, root: string): Promise<void> => {
+      // The Chinese file of `a` is new in the final run: it has no rows, so it is saved untracked and published on day one.
+      fs.rmSync(path.join(root, D, "zh-cn", "a.md"));
+      await run(true);
+      put(root, "zh-cn/a.md", page("a-zh", "Chinese a", "draft: true\n"));
+    };
+    const edited = page("A", "English a", "draft: true\n");
+    const off = await scenario(false, prep, edited, "zh-CN", "zh-cn", false);
+    const on = await scenario(true, prep, edited, "zh-CN", "zh-cn", false);
+    // English says draft: true as well, so the file's flag holds nothing back: it is published although the run does not publish.
+    expect(off.seen).toMatchObject({ published: true, draft: false });
+    expect(on.seen).toEqual(off.seen);
+    expectForged(on.report, 1);
   });
 });

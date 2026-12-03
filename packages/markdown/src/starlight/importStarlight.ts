@@ -51,6 +51,11 @@ type SourcePage = {
   localized: Rec;
   /** A new page the run does not create (a `draft: true` file, or held back by the safety stop). */
   skipped: boolean;
+  /**
+   * The loaded file when `shared` is its cached value and `localized` the stored one, because the page was decided
+   * from the cache alone (the fast path of `planSource`); `null` when both come from the file's real bytes.
+   */
+  cached: LoadedFile | null;
 };
 
 /** A source page with something to write and what the run will do with each scope. */
@@ -368,8 +373,8 @@ async function planSource(ctx: Ctx, input: ImportInput & { starlight: StarlightI
     // `values.shared` is the current one: the cached values until a rebuild, the real ones after it.
     const sharedNow = (): Rec => ({ slug, ...values.shared });
     // The page record the locale pass reads; `localized` is a getter, so building it never reads the values.
-    const page = (shared: Rec, localized: () => Rec, skipped: boolean): SourcePage => ({
-      file: r.file, title: values.title, record: doc?.rec ?? null, shared, get localized() { return localized(); }, skipped,
+    const page = (shared: Rec, localized: () => Rec, skipped: boolean, cached: LoadedFile | null = null): SourcePage => ({
+      file: r.file, title: values.title, record: doc?.rec ?? null, shared, get localized() { return localized(); }, skipped, cached,
     });
     const skipped = doc === null && (values.draft || stop !== null);
     if (skipped) {
@@ -382,7 +387,7 @@ async function planSource(ctx: Ctx, input: ImportInput & { starlight: StarlightI
     // The one decision taken from cached values (spec 6.4): an existing page whose scopes are both `none`.
     if (loaded !== null && doc !== null && decide(doc.rec.shared, shared) === "none"
       && decide(doc.rec.locales[sourceLocale], {}, { hash: loaded.localizedHash }) === "none") {
-      pages.push(page(shared, stored, false));
+      pages.push(page(shared, stored, false, loaded));
       setOutcome(filePath, "unchanged", doc.rec.id, false);
       continue;
     }
@@ -608,7 +613,10 @@ function followsReport(
  * them, while a miss's digest already comes from its real values and is not classified again; every read of its
  * localized values comes after that, so whatever is written comes from the file. A rebuild failure is thrown from
  * here, outside every per-file `try`, and stops the import. The split warnings are pushed after the classification,
- * in file order, so a rebuilt file reports its real ones.
+ * in file order, so a rebuilt file reports its real ones. A file that can be PUBLISHED (a `hand work` file on day one
+ * or with `publish`, a `pending` one the run would publish) also reads its English page through its real values: a
+ * page the source pass decided from the cache alone is rebuilt first (spec 6.8), so a forged English entry cannot
+ * change the publish decision.
  */
 async function planLocales(
   plan: Plan, input: ImportInput & { starlight: StarlightImportOptions },
@@ -625,6 +633,21 @@ async function planLocales(
     if (!scannedPaths.has(p)) plan.errors.set(p, "restore: no locale file at this path");
   }
   const pageBySlug = new Map<string, SourcePage>(plan.pages.map((p) => [p.file.slug, p]));
+  // A page the source pass decided from the cache alone holds the cached `shared` and the stored `localized` values,
+  // not the file's (spec 6.8). Every locale decision that can write reads the English page through `solid`, which
+  // rebuilds such a page from its bytes (once; the entry is healed), so a forged English entry cannot change whether a
+  // locale file is published. The page's own import is not redone: it stays an omission, as in spec 6.4.
+  const solidPages = new Map<SourcePage, SourcePage>();
+  const solid = (page: SourcePage | null): SourcePage | null => {
+    if (page === null || page.cached === null) return page;
+    let s = solidPages.get(page);
+    if (s === undefined) {
+      const real = page.cached.real();
+      s = { ...page, shared: { slug: page.shared["slug"], ...real.shared }, localized: real.localized, cached: null };
+      solidPages.set(page, s);
+    }
+    return s;
+  };
   const sourcePathBySlug = new Map<string, string>(scan.sources.filter((s) => s.slug !== "").map((s) => [s.slug, s.path]));
   const sourceBase = layout.sourceDir === null ? layout.docsDir : `${layout.docsDir}/${layout.sourceDir}`;
   const pruned = new Set(plan.prune.map((p) => p.id));
@@ -758,8 +781,15 @@ async function planLocales(
     if (restored && cls === "behind") cls = "hand work";
     if (cls === "behind") behind.push(f.path);
 
+    // The English page the decisions below read: its real values whenever this file can be PUBLISHED (the draft rule and
+    // the completeness check read the page, and nothing else does a write depend on), else whatever the source pass has
+    // (cached values still serve the reports, spec 6.8). A save that stays a draft never rebuilds the English page.
+    const canPublish = (cls === "hand work" && (!hasRows(c) || input.publish === true))
+      || (cls === "pending" && input.publish === true && pair?.draft?.state === "DRAFT_HUMAN");
+    const page = canPublish ? solid(c.page) : c.page;
+
     // (5) the follows-English report.
-    const english = c.page?.shared ?? c.record?.shared.published?.data ?? {};
+    const english = page?.shared ?? c.record?.shared.published?.data ?? {};
     for (const m of followsReport(layout, { shared: c.shared, unionPresent: new Set(c.loaded.unionPresent) }, english)) warn(m);
 
     // (6) the locale-draft rule.
@@ -777,7 +807,7 @@ async function planLocales(
     // (7) and (8) what to write. A translation that lacks a field English has (spec 5.4's completeness rule, the one
     // export applies) is never published: a zero-byte file must not replace a good published translation.
     const missingFor = (cand: Cand): string[] =>
-      missingLocalized(layout, col, cand.page?.localized ?? cand.record?.locales[sourceLocale]?.published?.data ?? {}, cand.localized);
+      missingLocalized(layout, col, page?.localized ?? cand.record?.locales[sourceLocale]?.published?.data ?? {}, cand.localized);
     let act: LocaleAct = { kind: "none" };
     const dayOne = !hasRows(c);
     if (cls === "hand work" && !(dayOne && Object.keys(c.localized).length === 0)) {
@@ -914,9 +944,9 @@ async function applyLocales(plan: Plan, lp: LocalePlan, effective: number): Prom
  * write nothing, `hand work` is saved as a human draft), and the follows-English report and the locale-draft rule
  * run on every file. With `starlight.cache` the source and locale files are loaded through the import cache (spec 6.4
  * to 6.6), which can only decide that a file has nothing to do (stored data always comes from the file's real bytes, but a
- * deliberately forged entry can still make a file look unchanged and, through the English page's stored state, change
- * whether a locale file is published, spec 6.8); the cache file is written after the locale pass, never on a
- * dry run or when an exception escapes, and only when something in it changed.
+ * deliberately forged entry can still make a file look unchanged, but a locale file that can be published reads its
+ * English page's real values, so a forged English entry cannot change that, spec 6.8); the cache file is written after
+ * the locale pass, never on a dry run or when an exception escapes, and only when something in it changed.
  *
  * @param ctx engine context; the licence-guarded writes check the licence and the actor.
  * @param input `dir` is the project root; `starlight` carries the layout and the flags.
