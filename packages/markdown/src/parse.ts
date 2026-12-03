@@ -20,11 +20,30 @@ function remarkBlockDirectives(this: Processor): void {
   (data.fromMarkdownExtensions ??= []).push(directiveFromMarkdown());
 }
 
-/** Parses already-normalized markdown to mdast (gfm, block directives, and MDX when mode is "mdx"). */
-export function parseMdast(markdown: string, mode: "md" | "mdx"): Root {
+/**
+ * One frozen processor per mode, built on first use. Building a processor per call made micromark combine its syntax
+ * extensions again for every file, about 1 s of the 11 s unchanged re-import of 12,000 files. `parse` on a frozen
+ * processor is synchronous and keeps no state between calls (pinned by the parse test "repeated parses and interleaved
+ * modes give identical trees"), so sharing is safe.
+ */
+const processors: { md?: MdastParser; mdx?: MdastParser } = {};
+
+/** The one method of a frozen processor that `parseMdast` uses. */
+type MdastParser = { parse(markdown: string): Root };
+
+function processorFor(mode: "md" | "mdx"): MdastParser {
+  const cached = processors[mode];
+  if (cached !== undefined) return cached;
   const p = unified().use(remarkParse).use(remarkGfm).use(remarkBlockDirectives);
   if (mode === "mdx") p.use(remarkMdx);
-  return p.parse(markdown) as Root;
+  const frozen: MdastParser = p.freeze();
+  processors[mode] = frozen;
+  return frozen;
+}
+
+/** Parses already-normalized markdown to mdast (gfm, block directives, and MDX when mode is "mdx"). */
+export function parseMdast(markdown: string, mode: "md" | "mdx"): Root {
+  return processorFor(mode).parse(markdown) as Root;
 }
 
 type AnyNode = Nodes & { position?: { start: { offset?: number; column: number }; end: { offset?: number } } };
